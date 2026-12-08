@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">澎湃指纹</string>
+    <string name="module_description">自定义澎湃系统的屏下指纹提示图标</string>
+</resources>

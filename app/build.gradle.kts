@@ -1,0 +1,59 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val signingDir = providers.environmentVariable("HYPER_FINGERPRINT_SIGNING_DIR")
+    .orElse("signing").map { file(it) }
+val signingProperties = Properties().apply {
+    val config = signingDir.get().resolve("config.txt")
+    if (config.isFile) config.inputStream().use(::load)
+}
+
+android {
+    namespace = "top.onering.hyperfingerprint"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "top.onering.hyperfingerprint"
+        minSdk = 34
+        targetSdk = 37
+        versionCode = 1
+        versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = signingDir.get().resolve("sign-key.jks")
+            storePassword = signingProperties.getProperty("storePassword")
+            keyAlias = signingProperties.getProperty("keyAlias")
+            keyPassword = signingProperties.getProperty("keyPassword")
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    buildFeatures { compose = true }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    compileOnly("io.github.libxposed:api:102.0.0")
+    implementation("io.github.libxposed:service:102.0.1")
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.ui:ui")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+}
