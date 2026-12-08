@@ -1,0 +1,96 @@
+package top.onering.hyperfingerprint.config
+
+import org.json.JSONObject
+
+enum class Scene { LOCKSCREEN, ALWAYS_ON }
+
+enum class ArtworkType { SYSTEM, MOTION, IMAGE, TEXT }
+
+data class Artwork(
+    val type: ArtworkType = ArtworkType.SYSTEM,
+    val asset: String? = null,
+    val text: String = "",
+    val scale: Int = 100,
+    val fontSize: Int = 24,
+    val color: Int = -1,
+) {
+    val isReady: Boolean
+        get() = when (type) {
+            ArtworkType.SYSTEM -> true
+            ArtworkType.TEXT -> text.isNotBlank()
+            ArtworkType.IMAGE, ArtworkType.MOTION -> asset != null
+        }
+
+    internal fun encode() = JSONObject()
+        .put("type", type.name)
+        .put("asset", asset ?: "")
+        .put("text", text)
+        .put("scale", scale)
+        .put("fontSize", fontSize)
+        .put("color", color)
+
+    companion object {
+        const val MAX_TEXT = 32
+        val SCALE_RANGE = 50..180
+        val FONT_RANGE = 12..48
+        val ASSET_NAME = Regex("asset_[a-f0-9-]{36}")
+
+        fun read(json: JSONObject?): Artwork {
+            if (json == null) return Artwork()
+            return Artwork(
+                type = ArtworkType.entries.firstOrNull { it.name == json.optString("type") }
+                    ?: ArtworkType.SYSTEM,
+                asset = json.optString("asset").takeIf(ASSET_NAME::matches),
+                text = json.optString("text").take(MAX_TEXT * 2).replace('\n', ' ').replace('\r', ' '),
+                scale = json.optInt("scale", 100).coerceIn(SCALE_RANGE),
+                fontSize = json.optInt("fontSize", 24).coerceIn(FONT_RANGE),
+                color = json.optInt("color", -1),
+            )
+        }
+    }
+}
+
+data class FingerprintConfig(
+    val lockscreen: Artwork = Artwork(),
+    val alwaysOn: Artwork = Artwork(),
+    val lockscreenEnabled: Boolean = true,
+    val alwaysOnEnabled: Boolean = true,
+    val appPromptEnabled: Boolean = true,
+) {
+    fun artwork(scene: Scene) = when (scene) {
+        Scene.LOCKSCREEN -> lockscreen
+        Scene.ALWAYS_ON -> alwaysOn
+    }
+
+    fun withArtwork(scene: Scene, artwork: Artwork) = when (scene) {
+        Scene.LOCKSCREEN -> copy(lockscreen = artwork)
+        Scene.ALWAYS_ON -> copy(alwaysOn = artwork)
+    }
+
+    fun assets(): Set<String> = setOfNotNull(lockscreen.asset, alwaysOn.asset)
+
+    fun encode(): String = JSONObject()
+        .put("lockscreen", lockscreen.encode())
+        .put("alwaysOn", alwaysOn.encode())
+        .put("lockscreenEnabled", lockscreenEnabled)
+        .put("alwaysOnEnabled", alwaysOnEnabled)
+        .put("appPromptEnabled", appPromptEnabled)
+        .toString()
+
+    companion object {
+        const val GROUP = "appearance"
+        const val KEY = "config"
+
+        fun decode(value: String?): FingerprintConfig {
+            if (value.isNullOrEmpty()) return FingerprintConfig()
+            val json = JSONObject(value)
+            return FingerprintConfig(
+                lockscreen = Artwork.read(json.optJSONObject("lockscreen")),
+                alwaysOn = Artwork.read(json.optJSONObject("alwaysOn")),
+                lockscreenEnabled = json.optBoolean("lockscreenEnabled", true),
+                alwaysOnEnabled = json.optBoolean("alwaysOnEnabled", true),
+                appPromptEnabled = json.optBoolean("appPromptEnabled", true),
+            )
+        }
+    }
+}
