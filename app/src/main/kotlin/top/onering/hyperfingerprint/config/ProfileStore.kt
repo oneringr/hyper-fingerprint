@@ -88,9 +88,7 @@ class ProfileStore {
         val updated = original.withArtwork(scene, updatedArtwork)
         try {
             if (newAsset != null) {
-                ParcelFileDescriptor.AutoCloseOutputStream(service.openRemoteFile(newAsset)).use {
-                    it.write(staged)
-                }
+                writeAsset(newAsset, staged)
             }
             publish(updated)
         } catch (failure: Exception) {
@@ -101,7 +99,39 @@ class ProfileStore {
         if (replaced != null && replaced !in updated.assets()) discardAsset(replaced)
     }
 
-    private suspend fun write(action: Connection.() -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun beginPreview(scene: Scene, artwork: Artwork, staged: ByteArray?, originalColor: Int, maximumColor: Int) =
+        write {
+            val id = UUID.randomUUID().toString()
+            val temporary = staged?.let { "asset_$id" }
+            val selected = if (temporary == null) artwork else artwork.copy(asset = temporary)
+            require(selected.isReady)
+            val preview = PromptPreview(id, selected, scene, originalColor, maximumColor, temporary)
+            val previous = readPreview()
+            try {
+                if (temporary != null) writeAsset(temporary, staged)
+                check(preferences.edit().putString(PromptPreview.KEY, preview.encode()).commit())
+            } catch (failure: Exception) {
+                temporary?.let { discardAsset(it) }
+                throw failure
+            }
+            previous?.temporaryAsset?.let { discardAsset(it) }
+            id
+        }
+
+    fun endPreview(id: String) {
+        worker.launch {
+            runCatching {
+                write {
+                    val active = readPreview() ?: return@write
+                    if (active.id != id) return@write
+                    check(preferences.edit().remove(PromptPreview.KEY).commit())
+                    active.temporaryAsset?.let { discardAsset(it) }
+                }
+            }.onFailure { Log.w("HyperFingerprint", "Unable to close fingerprint preview", it) }
+        }
+    }
+
+    private suspend fun <T> write(action: Connection.() -> T) = withContext(Dispatchers.IO) {
         writes.withLock { requireConnection().action() }
     }
 
@@ -109,6 +139,12 @@ class ProfileStore {
 
     private fun readConfig(prefs: SharedPreferences) =
         FingerprintConfig.decode(prefs.getString(FingerprintConfig.KEY, null))
+
+    private fun Connection.readPreview() = PromptPreview.decode(preferences.getString(PromptPreview.KEY, null))
+
+    private fun Connection.writeAsset(name: String, bytes: ByteArray) {
+        ParcelFileDescriptor.AutoCloseOutputStream(service.openRemoteFile(name)).use { it.write(bytes) }
+    }
 
     private fun Connection.publish(config: FingerprintConfig) {
         check(preferences.edit().putString(FingerprintConfig.KEY, config.encode()).commit()) { "保存失败" }

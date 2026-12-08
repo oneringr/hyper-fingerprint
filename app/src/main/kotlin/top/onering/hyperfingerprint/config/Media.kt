@@ -50,7 +50,7 @@ class PreparedArtwork(
             paint.color = settings.color
             paint.textSize = textSizePx
             val text = settings.text
-            val limit = min(referenceSize * 1.8f, width.toFloat())
+            val limit = min(referenceSize * Artwork.SCALE_RANGE.last / 100f, width.toFloat())
             val measured = paint.measureText(text)
             if (measured > limit) paint.textSize *= limit / measured
             val metrics = paint.fontMetrics

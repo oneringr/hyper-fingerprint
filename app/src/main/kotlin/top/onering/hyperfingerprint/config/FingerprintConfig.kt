@@ -6,6 +6,41 @@ enum class Scene { LOCKSCREEN, ALWAYS_ON }
 
 enum class ArtworkType { SYSTEM, MOTION, IMAGE, TEXT }
 
+data class PromptPreview(
+    val id: String,
+    val artwork: Artwork,
+    val scene: Scene,
+    val originalColor: Int,
+    val maximumColor: Int,
+    val temporaryAsset: String?,
+) {
+    fun encode(): String = JSONObject()
+        .put("id", id)
+        .put("artwork", artwork.encode())
+        .put("scene", scene.name)
+        .put("originalColor", originalColor)
+        .put("maximumColor", maximumColor)
+        .put("temporaryAsset", temporaryAsset ?: "")
+        .toString()
+
+    companion object {
+        const val KEY = "promptPreview"
+
+        fun decode(value: String?): PromptPreview? {
+            if (value.isNullOrEmpty()) return null
+            val json = JSONObject(value)
+            return PromptPreview(
+                id = json.getString("id"),
+                artwork = Artwork.read(json.getJSONObject("artwork")),
+                scene = Scene.valueOf(json.getString("scene")),
+                originalColor = json.getInt("originalColor"),
+                maximumColor = json.getInt("maximumColor"),
+                temporaryAsset = json.optString("temporaryAsset").takeIf(Artwork.ASSET_NAME::matches),
+            )
+        }
+    }
+}
+
 data class Artwork(
     val type: ArtworkType = ArtworkType.SYSTEM,
     val asset: String? = null,

@@ -1,6 +1,9 @@
 package top.onering.hyperfingerprint.ui
 
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -8,31 +11,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -45,19 +37,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.FingerprintApplication
@@ -67,25 +59,75 @@ import top.onering.hyperfingerprint.config.Scene
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.NavigationBar
+import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
-import top.yukonga.miuix.kmp.theme.darkColorScheme
-import top.yukonga.miuix.kmp.theme.lightColorScheme
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
+    private val store get() = (application as FingerprintApplication).profiles
+    private var activePreview: Pair<String, CancellationSignal>? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val store = (application as FingerprintApplication).profiles
-        setContent { FingerprintTheme { FingerprintEditor(store) } }
+        setContent { FingerprintTheme { FingerprintEditor(store, ::openPreview) } }
+    }
+
+    private fun openPreview(id: String, scene: Scene) {
+        closePreview()
+        val strong = BiometricManager.Authenticators.BIOMETRIC_STRONG
+        if (getSystemService(BiometricManager::class.java).canAuthenticate(strong) != BiometricManager.BIOMETRIC_SUCCESS) {
+            store.endPreview(id)
+            Toast.makeText(this, "请先录入指纹，或在指纹解锁恢复后重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val signal = CancellationSignal()
+        activePreview = id to signal
+        try {
+            BiometricPrompt.Builder(this)
+                .setTitle("${scene.title}指纹预览")
+                .setSubtitle("实线为原始大小，虚线为最大尺寸")
+                .setAllowedAuthenticators(strong)
+                .setNegativeButton("关闭", mainExecutor) { _, _ -> closePreview(id) }
+                .build()
+                .authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        closePreview(id)
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        closePreview(id)
+                    }
+                })
+        } catch (failure: RuntimeException) {
+            closePreview(id)
+            throw failure
+        }
+    }
+
+    private fun closePreview(id: String? = null) {
+        val current = activePreview ?: return
+        if (id != null && current.first != id) return
+        activePreview = null
+        current.second.cancel()
+        store.endPreview(current.first)
+    }
+
+    override fun onDestroy() {
+        closePreview()
+        super.onDestroy()
     }
 }
 
@@ -95,17 +137,13 @@ internal data class Draft(val artwork: Artwork, val staged: ByteArray? = null)
 private fun FingerprintTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
     val controller = remember(dark) {
-        ThemeController(
-            colorSchemeMode = if (dark) ColorSchemeMode.Dark else ColorSchemeMode.Light,
-            lightColors = lightColorScheme(primary = Color(0xFF2870BD), onPrimary = Color.White),
-            darkColors = darkColorScheme(primary = Color(0xFF70B8FF), onPrimary = Color(0xFF0D1520)),
-        )
+        ThemeController(colorSchemeMode = if (dark) ColorSchemeMode.Dark else ColorSchemeMode.Light)
     }
     MiuixTheme(controller = controller, content = content)
 }
 
 @Composable
-private fun FingerprintEditor(store: ProfileStore) {
+private fun FingerprintEditor(store: ProfileStore, openPreview: (String, Scene) -> Unit) {
     val state by store.state.collectAsState()
     val scopes = rememberCoroutineScope()
     val context = LocalContext.current
@@ -118,6 +156,9 @@ private fun FingerprintEditor(store: ProfileStore) {
     val applied = state.config.artwork(scene)
     val draft = drafts[scene] ?: Draft(applied)
     val other = if (scene == Scene.LOCKSCREEN) Scene.ALWAYS_ON else Scene.LOCKSCREEN
+    val ready = draft.staged != null || draft.artwork.isReady
+    val scheme = MiuixTheme.colorScheme
+    val scroll = rememberSaveable(scene, settingsOpen, saver = ScrollState.Saver) { ScrollState(0) }
 
     fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     fun submit(error: String, action: suspend () -> Unit) {
@@ -158,62 +199,82 @@ private fun FingerprintEditor(store: ProfileStore) {
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Column(
-                Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(if (settingsOpen) "设置" else "澎湃指纹", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            SmallTopAppBar(
+                title = "澎湃指纹",
+                actions = {
                     TextButton(
-                        if (settingsOpen) "返回" else "设置",
-                        onClick = { settingsOpen = !settingsOpen },
-                        minHeight = 48.dp,
-                    )
-                }
-                if (!settingsOpen) {
-                    Segmented(
-                        items = Scene.entries,
-                        selected = scene,
-                        label = { it.title },
-                        onSelect = { if (!busy) scene = it },
-                    )
-                }
-            }
-        },
-        bottomBar = {
-            if (!settingsOpen) {
-                Column(
-                    Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface)
-                        .navigationBarsPadding().imePadding().padding(horizontal = 20.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (!state.connected) {
-                        Text(
-                            "请在 LSPosed 启用模块并勾选「系统界面」",
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                    TextButton(
-                        "应用到${scene.title}",
+                        "预览",
+                        enabled = state.connected && !busy && ready,
                         onClick = {
                             val target = scene
-                            submit("保存失败，请检查 LSPosed 连接") {
-                                store.save(target, draft.artwork, draft.staged)
-                                drafts.remove(target)
-                                notice("已应用到${target.title}")
+                            submit("无法打开指纹预览") {
+                                val id = store.beginPreview(
+                                    target, draft.artwork, draft.staged,
+                                    scheme.onSurface.toArgb(), scheme.primary.toArgb(),
+                                )
+                                openPreview(id, target)
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = state.connected && !busy && (draft.staged != null || draft.artwork.isReady) &&
-                            (draft.staged != null || draft.artwork != applied),
-                        minHeight = 50.dp,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                },
+            )
+        },
+        bottomBar = {
+            Column(Modifier.fillMaxWidth().background(scheme.surface).imePadding()) {
+                if (!settingsOpen) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!state.connected) {
+                            Text(
+                                "请在 LSPosed 启用模块并勾选「系统界面」",
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        TextButton(
+                            "应用到${scene.title}",
+                            onClick = {
+                                val target = scene
+                                submit("保存失败，请检查 LSPosed 连接") {
+                                    store.save(target, draft.artwork, draft.staged)
+                                    drafts.remove(target)
+                                    notice("已应用到${target.title}")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = state.connected && !busy && ready && (draft.staged != null || draft.artwork != applied),
+                            minHeight = 50.dp,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                        )
+                    }
+                }
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = !settingsOpen && scene == Scene.LOCKSCREEN,
+                        onClick = {
+                            scene = Scene.LOCKSCREEN
+                            settingsOpen = false
+                        },
+                        icon = ImageVector.vectorResource(R.drawable.ic_nav_light),
+                        label = "亮屏", enabled = !busy,
+                    )
+                    NavigationBarItem(
+                        selected = !settingsOpen && scene == Scene.ALWAYS_ON,
+                        onClick = {
+                            scene = Scene.ALWAYS_ON
+                            settingsOpen = false
+                        },
+                        icon = ImageVector.vectorResource(R.drawable.ic_nav_dark),
+                        label = "息屏", enabled = !busy,
+                    )
+                    NavigationBarItem(
+                        selected = settingsOpen,
+                        onClick = { settingsOpen = true },
+                        icon = ImageVector.vectorResource(R.drawable.ic_nav_settings),
+                        label = "设置", enabled = !busy,
                     )
                 }
             }
@@ -221,7 +282,7 @@ private fun FingerprintEditor(store: ProfileStore) {
     ) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).displayCutoutPadding()
-                .verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+                .verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (settingsOpen) {
@@ -233,20 +294,17 @@ private fun FingerprintEditor(store: ProfileStore) {
                 )
             } else {
                 ArtworkPreview(draft, scene, store, state.connected)
-                Segmented(
-                    items = listOf(ArtworkType.MOTION, ArtworkType.IMAGE, ArtworkType.TEXT),
-                    selected = draft.artwork.type,
-                    label = { it.title },
-                    onSelect = { type ->
-                        if (!busy && type != draft.artwork.type) {
-                            drafts[scene] = Draft(draft.artwork.copy(type = type, asset = null))
-                        }
-                    },
-                )
                 val contentEdit: (Artwork) -> Unit = { drafts[scene] = draft.copy(artwork = it) }
                 ArtworkControls(
                     draft,
                     enabled = !busy,
+                    onType = { type ->
+                        if (type != draft.artwork.type) {
+                            val edited = if (type == ArtworkType.SYSTEM) Artwork()
+                            else draft.artwork.copy(type = type, asset = null)
+                            drafts[scene] = Draft(edited)
+                        }
+                    },
                     onEdit = contentEdit,
                     onPick = {
                         pickingScene = scene
@@ -297,43 +355,54 @@ private fun FingerprintEditor(store: ProfileStore) {
 private fun ArtworkControls(
     draft: Draft,
     enabled: Boolean,
+    onType: (ArtworkType) -> Unit,
     onEdit: (Artwork) -> Unit,
     onPick: () -> Unit,
 ) {
     val artwork = draft.artwork
-    if (artwork.type == ArtworkType.SYSTEM) return
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainer).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+        OverlayDropdownPreference(
+            items = ArtworkType.entries.map { it.title },
+            selectedIndex = artwork.type.ordinal,
+            title = "图标类型",
+            enabled = enabled,
+            onSelectedIndexChange = { onType(ArtworkType.entries[it]) },
+        )
+        if (artwork.type == ArtworkType.SYSTEM) return@Card
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (artwork.type == ArtworkType.TEXT) {
+                TextField(
+                    value = artwork.text, label = "指纹提示文字", enabled = enabled, singleLine = true,
+                    onValueChange = {
+                        val line = it.replace('\n', ' ').replace('\r', ' ')
+                        val count = line.codePointCount(0, line.length).coerceAtMost(Artwork.MAX_TEXT)
+                        onEdit(artwork.copy(text = line.substring(0, line.offsetByCodePoints(0, count))))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    useLabelAsPlaceholder = true,
+                )
+                SizeControl("字号", "${artwork.fontSize} sp", artwork.fontSize, Artwork.FONT_RANGE, enabled) {
+                    onEdit(artwork.copy(fontSize = it))
+                }
+            } else {
+                val action = if (draft.staged != null || artwork.asset != null) "更换" else "选择"
+                TextButton(
+                    "$action${artwork.type.title}",
+                    onClick = onPick,
+                    enabled = enabled,
+                    minHeight = 48.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SizeControl("图标大小", "${artwork.scale}%", artwork.scale, Artwork.SCALE_RANGE, enabled) {
+                    onEdit(artwork.copy(scale = it))
+                }
+            }
+        }
         if (artwork.type == ArtworkType.TEXT) {
-            TextField(
-                value = artwork.text, label = "指纹提示文字", enabled = enabled, singleLine = true,
-                onValueChange = {
-                    val line = it.replace('\n', ' ').replace('\r', ' ')
-                    val count = line.codePointCount(0, line.length).coerceAtMost(Artwork.MAX_TEXT)
-                    onEdit(artwork.copy(text = line.substring(0, line.offsetByCodePoints(0, count))))
-                },
-                modifier = Modifier.fillMaxWidth(),
-                useLabelAsPlaceholder = true,
-            )
-            SizeControl("字号", "${artwork.fontSize} sp", artwork.fontSize, Artwork.FONT_RANGE, enabled) {
-                onEdit(artwork.copy(fontSize = it))
-            }
-            Text("文字颜色", fontSize = 14.sp)
             Palette(artwork.color, enabled) { onEdit(artwork.copy(color = it)) }
-        } else {
-            TextButton(
-                if (draft.staged != null || artwork.asset != null) "更换${artwork.type.title}" else "选择${artwork.type.title}",
-                onClick = onPick,
-                enabled = enabled,
-                minHeight = 48.dp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SizeControl("图标大小", "${artwork.scale}%", artwork.scale, Artwork.SCALE_RANGE, enabled) {
-                onEdit(artwork.copy(scale = it))
-            }
         }
     }
 }
@@ -362,53 +431,18 @@ private fun SizeControl(
 }
 
 @Composable
-private fun <T> Segmented(items: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainer).padding(4.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        for (item in items) {
-            val active = item == selected
-            val fill by animateColorAsState(
-                if (active) MiuixTheme.colorScheme.primary else Color.Transparent,
-                animationSpec = tween(150),
-            )
-            Box(
-                Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(13.dp))
-                    .background(fill).selectable(active, role = Role.Tab, onClick = { onSelect(item) }),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label(item), fontSize = 16.sp,
-                    color = if (active) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun Palette(selected: Int, enabled: Boolean, onColor: (Int) -> Unit) {
     val colors = listOf(
         "白色" to 0xFFFFFFFF.toInt(), "黑色" to 0xFF14171F.toInt(), "蓝色" to 0xFF86C9FF.toInt(),
         "青色" to 0xFF76E2CD.toInt(), "黄色" to 0xFFFFD276.toInt(), "粉色" to 0xFFFCA9CA.toInt(),
     )
-    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceBetween) {
-        for ((label, color) in colors) {
-            val active = selected == color
-            Box(
-                Modifier.size(44.dp).clip(CircleShape)
-                    .selectable(active, enabled = enabled, role = Role.RadioButton, onClick = { onColor(color) })
-                    .semantics { contentDescription = label }
-                    .border(2.dp, if (active) MiuixTheme.colorScheme.primary else Color.Transparent, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(Modifier.size(30.dp).background(Color(color), CircleShape))
-            }
-        }
-    }
+    OverlayDropdownPreference(
+        items = colors.map { it.first },
+        selectedIndex = colors.indexOfFirst { it.second == selected }.coerceAtLeast(0),
+        title = "文字颜色",
+        enabled = enabled,
+        onSelectedIndexChange = { onColor(colors[it].second) },
+    )
 }
 
 @Composable
@@ -419,45 +453,22 @@ private fun FingerprintSwitches(
     onChange: ((FingerprintConfig) -> FingerprintConfig) -> Unit,
 ) {
     val enabled = connected && !busy
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp),
-    ) {
-        SettingSwitch("亮屏锁屏", config.lockscreenEnabled, enabled) { value ->
-            onChange { it.copy(lockscreenEnabled = value) }
-        }
-        SettingSwitch("息屏显示", config.alwaysOnEnabled, enabled) { value ->
-            onChange { it.copy(alwaysOnEnabled = value) }
-        }
-        SettingSwitch("应用内指纹验证", config.appPromptEnabled, enabled, summary = "使用亮屏样式") { value ->
-            onChange { it.copy(appPromptEnabled = value) }
-        }
+    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+        SwitchPreference(
+            config.lockscreenEnabled, { value -> onChange { it.copy(lockscreenEnabled = value) } },
+            title = "亮屏锁屏", enabled = enabled,
+        )
+        SwitchPreference(
+            config.alwaysOnEnabled, { value -> onChange { it.copy(alwaysOnEnabled = value) } },
+            title = "息屏显示", enabled = enabled,
+        )
+        SwitchPreference(
+            config.appPromptEnabled, { value -> onChange { it.copy(appPromptEnabled = value) } },
+            title = "应用内指纹验证", summary = "使用亮屏样式", enabled = enabled,
+        )
     }
     if (!connected) {
         Text("连接 LSPosed 后可以切换", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-    }
-}
-
-@Composable
-private fun SettingSwitch(
-    label: String,
-    checked: Boolean,
-    enabled: Boolean,
-    summary: String? = null,
-    onChange: (Boolean) -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(label, fontSize = 16.sp)
-            if (summary != null) {
-                Text(summary, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
-        }
-        Switch(checked, onChange, modifier = Modifier.semantics { contentDescription = label }, enabled = enabled)
     }
 }
 
