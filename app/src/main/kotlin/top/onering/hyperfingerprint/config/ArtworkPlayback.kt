@@ -17,7 +17,7 @@ class ArtworkPlayback(
     private val once: Boolean,
 ) : Drawable.Callback, Animatable2.AnimationCallback(), View.OnAttachStateChangeListener {
     private val host = WeakReference(view)
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler = view.handler ?: Handler(Looper.myLooper() ?: Looper.getMainLooper())
     var frozen = !ValueAnimator.areAnimatorsEnabled()
         private set
     var closed = false
@@ -45,13 +45,17 @@ class ArtworkPlayback(
 
     override fun onAnimationEnd(drawable: Drawable) {
         if (once) {
-            frozen = true
-            host.get()?.invalidate()
+            handler.postAtTime({
+                if (!closed) {
+                    frozen = true
+                    host.get()?.invalidate()
+                }
+            }, this, android.os.SystemClock.uptimeMillis())
         }
     }
 
     override fun invalidateDrawable(who: Drawable) {
-        host.get()?.takeIf(View::canDrawArtwork)?.invalidate()
+        host.get()?.takeIf(View::canDrawArtwork)?.postInvalidate()
     }
 
     override fun scheduleDrawable(who: Drawable, what: Runnable, at: Long) {

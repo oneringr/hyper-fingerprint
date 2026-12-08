@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -157,18 +158,30 @@ private fun FingerprintEditor(store: ProfileStore) {
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Row(
+            Column(
                 Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding()
-                    .heightIn(min = 64.dp).padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
             ) {
-                Text(if (settingsOpen) "设置" else "澎湃指纹", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-                TextButton(
-                    if (settingsOpen) "返回" else "设置",
-                    onClick = { settingsOpen = !settingsOpen },
-                    minHeight = 48.dp,
-                )
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (settingsOpen) "设置" else "澎湃指纹", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                    TextButton(
+                        if (settingsOpen) "返回" else "设置",
+                        onClick = { settingsOpen = !settingsOpen },
+                        minHeight = 48.dp,
+                    )
+                }
+                if (!settingsOpen) {
+                    Segmented(
+                        items = Scene.entries,
+                        selected = scene,
+                        label = { it.title },
+                        onSelect = { if (!busy) scene = it },
+                    )
+                }
             }
         },
         bottomBar = {
@@ -207,7 +220,7 @@ private fun FingerprintEditor(store: ProfileStore) {
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).displayCutoutPadding()
+            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).displayCutoutPadding()
                 .verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -219,12 +232,6 @@ private fun FingerprintEditor(store: ProfileStore) {
                     onChange = { change -> submit("无法保存开关") { store.updateSwitches(change) } },
                 )
             } else {
-                Segmented(
-                    items = Scene.entries,
-                    selected = scene,
-                    label = { it.title },
-                    onSelect = { if (!busy) scene = it },
-                )
                 ArtworkPreview(draft, scene, store, state.connected)
                 Segmented(
                     items = listOf(ArtworkType.MOTION, ArtworkType.IMAGE, ArtworkType.TEXT),
