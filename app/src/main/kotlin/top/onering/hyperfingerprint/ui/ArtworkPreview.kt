@@ -8,7 +8,6 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
-import android.util.TypedValue
 import android.view.View
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -155,17 +154,15 @@ private class PreviewView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val density = resources.displayMetrics.density
+        val metrics = resources.displayMetrics
+        val density = metrics.density
         val x = width / 2f
         val y = height / 2f
         val system = stock
         val reference = system?.edge ?: StockFingerprint.FALLBACK_DP * density
         val content = if (artwork.type == ArtworkType.TEXT) text else image
         if (content != null) {
-            val textSize = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP, artwork.fontSize.toFloat(), resources.displayMetrics,
-            )
-            content.draw(canvas, artwork, width, height, reference, textSize, density, playback?.frozen == true)
+            content.draw(canvas, artwork, width, height, reference, metrics, playback?.frozen == true)
         } else if (artwork.type == ArtworkType.SYSTEM) {
             if (system != null) {
                 val halfWidth = system.visibleBounds.width() / 2f

@@ -10,7 +10,6 @@ import android.graphics.PorterDuff
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
-import android.util.TypedValue
 import android.view.View
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
@@ -27,6 +26,7 @@ import top.onering.hyperfingerprint.config.StockFingerprint
 import top.onering.hyperfingerprint.config.canDrawArtwork
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
+import top.onering.hyperfingerprint.config.usesSameMedia
 import kotlin.math.roundToInt
 
 class FingerprintModule : XposedModule() {
@@ -46,7 +46,7 @@ class FingerprintModule : XposedModule() {
     private data class Presentation(
         val view: View,
         val target: Target,
-        val rendered: Rendered,
+        val artwork: PreparedArtwork,
         val preview: PromptPreview?,
         val playback: ArtworkPlayback?,
         var referenceSize: Float,
@@ -179,12 +179,8 @@ class FingerprintModule : XposedModule() {
             val canvas = chain.args[0] as Canvas
             val session = presentation(view, target, rendered, preview?.spec, reference, pressed)
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-            val textSize = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP, rendered.settings.fontSize.toFloat(), view.resources.displayMetrics,
-            )
             rendered.artwork.draw(
-                canvas, rendered.settings, view.width, view.height, reference, textSize,
-                view.resources.displayMetrics.density,
+                canvas, rendered.settings, view.width, view.height, reference, view.resources.displayMetrics,
                 freeze = session.playback?.frozen == true,
             )
             if (nativeAnimation && stockBitmap != null) {
@@ -232,7 +228,7 @@ class FingerprintModule : XposedModule() {
     ): Presentation {
         val session = present
         val newPresentation = session == null || session.view !== view || session.target != target ||
-            session.rendered !== rendered || session.preview?.id != preview?.id || session.playback?.closed == true
+            session.artwork !== rendered.artwork || session.preview?.id != preview?.id || session.playback?.closed == true
         if (!newPresentation) {
             session.referenceSize = reference
             if (session.pressed != pressed) {
@@ -250,7 +246,7 @@ class FingerprintModule : XposedModule() {
         }
         val surface = if (preview == null) target.name else "PREVIEW"
         log(Log.INFO, TAG, "Rendered ${rendered.settings.type} in $surface")
-        return Presentation(view, target, rendered, preview, playback, reference, pressed)
+        return Presentation(view, target, rendered.artwork, preview, playback, reference, pressed)
             .also { present = it }
     }
 
@@ -292,17 +288,19 @@ class FingerprintModule : XposedModule() {
             val config = FingerprintConfig.decode(prefs?.getString(FingerprintConfig.KEY, null))
             val previous = snapshot
             val requested = PromptPreview.decode(prefs?.getString(PromptPreview.KEY, null))
+            val lockscreen = if (config.lockscreenEnabled || config.appPromptEnabled) {
+                prepare(config.lockscreen, previous.lockscreen)
+            } else null
+            val alwaysOn = if (config.alwaysOnEnabled) prepare(config.alwaysOn, previous.alwaysOn) else null
             val preview = when {
                 requested == null -> null
                 requested == previous.preview?.spec -> previous.preview
-                else -> RenderedPreview(requested, prepare(requested.artwork, null))
+                else -> {
+                    val saved = if (requested.scene == Scene.ALWAYS_ON) alwaysOn else lockscreen
+                    RenderedPreview(requested, prepare(requested.artwork, saved))
+                }
             }
-            snapshot = Snapshot(
-                config,
-                prepare(config.lockscreen, previous.lockscreen),
-                prepare(config.alwaysOn, previous.alwaysOn),
-                preview,
-            )
+            snapshot = Snapshot(config, lockscreen, alwaysOn, preview)
             if (previous.preview !== preview) editorView?.get()?.postInvalidate()
         } catch (failure: Exception) {
             log(Log.WARN, TAG, "Unable to read appearance settings", failure)
@@ -310,7 +308,10 @@ class FingerprintModule : XposedModule() {
     }
 
     private fun prepare(artwork: Artwork, previous: Rendered?): Rendered? {
-        if (previous != null && previous.settings == artwork) return previous
+        if (previous != null) {
+            if (previous.settings == artwork) return previous
+            if (artwork.usesSameMedia(previous.settings)) return Rendered(artwork, previous.artwork)
+        }
         try {
             val bytes = artwork.asset?.let { asset ->
                 ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(asset)).use { it.readArtworkBytes() }

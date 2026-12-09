@@ -10,6 +10,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
+import android.util.DisplayMetrics
+import android.util.TypedValue
 import java.io.InputStream
 import java.nio.ByteBuffer
 import kotlin.math.min
@@ -27,6 +29,13 @@ class PreparedArtwork(
     private val drawable: Drawable? = null,
     private val firstFrame: Bitmap? = null,
 ) {
+    private data class TextLayout(
+        val text: String,
+        val size: Float,
+        val limit: Float,
+        val baselineOffset: Float,
+    )
+
     val animation = (drawable as? AnimatedImageDrawable)?.let { ArtworkPlayback.Animation(it) }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -34,6 +43,7 @@ class PreparedArtwork(
     }
     private val drawBounds = Rect()
     private val bitmapBounds = RectF()
+    private var textLayout: TextLayout? = null
 
     fun draw(
         canvas: Canvas,
@@ -41,21 +51,27 @@ class PreparedArtwork(
         width: Int,
         height: Int,
         referenceSize: Float,
-        textSizePx: Float,
-        density: Float,
+        metrics: DisplayMetrics,
         freeze: Boolean,
     ) {
-        val centerX = width / 2f + settings.offsetX * density
-        val centerY = height / 2f + settings.offsetY * density
+        val centerX = width / 2f + settings.offsetX * metrics.density
+        val centerY = height / 2f + settings.offsetY * metrics.density
         if (settings.type == ArtworkType.TEXT) {
             paint.color = settings.color
-            paint.textSize = textSizePx
-            val text = settings.text
+            val size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, settings.fontSize.toFloat(), metrics)
             val limit = min(referenceSize * Artwork.SCALE_RANGE.last / 100f, width.toFloat())
-            val measured = paint.measureText(text)
-            if (measured > limit) paint.textSize *= limit / measured
-            val metrics = paint.fontMetrics
-            canvas.drawText(text, centerX, centerY - (metrics.ascent + metrics.descent) / 2f, paint)
+            val cached = textLayout
+            val layout = if (cached != null && cached.text == settings.text && cached.size == size && cached.limit == limit) {
+                cached
+            } else {
+                paint.textSize = size
+                val measured = paint.measureText(settings.text)
+                if (measured > limit) paint.textSize *= limit / measured
+                val fontMetrics = paint.fontMetrics
+                TextLayout(settings.text, size, limit, -(fontMetrics.ascent + fontMetrics.descent) / 2f)
+                    .also { textLayout = it }
+            }
+            canvas.drawText(settings.text, centerX, centerY + layout.baselineOffset, paint)
             return
         }
 
@@ -83,6 +99,10 @@ class PreparedArtwork(
         }
     }
 }
+
+internal fun Artwork.usesSameMedia(other: Artwork): Boolean =
+    asset != null && asset == other.asset && type == other.type &&
+        (type == ArtworkType.IMAGE || type == ArtworkType.MOTION)
 
 fun prepareArtwork(settings: Artwork, bytes: ByteArray? = null): PreparedArtwork? {
     if (settings.type == ArtworkType.SYSTEM) return null
