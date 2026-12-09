@@ -11,14 +11,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
+import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -47,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -59,6 +67,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -161,7 +170,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-internal data class Draft(val artwork: Artwork, val staged: ByteArray? = null)
+internal data class Draft(val artwork: Artwork, val staged: ByteArray? = null) {
+    val isReady: Boolean get() = staged != null || artwork.isReady
+
+    fun differsFrom(applied: Artwork): Boolean = staged != null || artwork != applied
+}
 
 private enum class Page(val title: String, val icon: Int, val scene: Scene? = null) {
     HOME("首页", R.drawable.ic_nav_home),
@@ -191,16 +204,12 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
     var rootResult by rememberSaveable { mutableStateOf<RootResult?>(null) }
     var pickingScene by rememberSaveable { mutableStateOf(Scene.LOCKSCREEN) }
     var pickingType by rememberSaveable { mutableStateOf(ArtworkType.IMAGE) }
-    val editing = page.scene != null
-    val scene = page.scene ?: Scene.LOCKSCREEN
-    val applied = state.config.artwork(scene)
-    val draft = drafts[scene] ?: Draft(applied)
-    val other = if (scene == Scene.LOCKSCREEN) Scene.ALWAYS_ON else Scene.LOCKSCREEN
-    val ready = draft.staged != null || draft.artwork.isReady
+    val selectedScene = page.scene
+    val changedDraft = selectedScene?.let { scene ->
+        drafts[scene]?.takeIf { it.differsFrom(state.config.artwork(scene)) }
+    }
     val scheme = MiuixTheme.colorScheme
     val backdrop = rememberLayerBackdrop()
-    val canApply = state.connected && !busy && ready && (draft.staged != null || draft.artwork != applied)
-    val scroll = rememberSaveable(page, saver = ScrollState.Saver) { ScrollState(0) }
     var checkingConnection by remember { mutableStateOf(true) }
     LaunchedEffect(state.connected) {
         if (!state.connected && checkingConnection) delay(1_200)
@@ -243,6 +252,16 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
         }
     }
 
+    fun applyDraft(scene: Scene) {
+        if (page.scene != scene || !state.connected) return
+        val draft = drafts[scene]?.takeIf { it.isReady && it.differsFrom(state.config.artwork(scene)) } ?: return
+        submit("保存失败，请检查 LSPosed 连接") {
+            store.save(scene, draft.artwork, draft.staged)
+            drafts.remove(scene)
+            notice("已应用到${scene.title}")
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val target = pickingScene
@@ -264,33 +283,6 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            if (page != Page.HOME) SmallTopAppBar(
-                title = stringResource(R.string.app_name),
-                actions = actions@{
-                    if (!editing) return@actions
-                    val canPreview = state.connected && !busy && ready
-                    IconButton(
-                        enabled = canPreview,
-                        minWidth = 48.dp,
-                        minHeight = 48.dp,
-                        onClick = {
-                            val target = scene
-                            submit("无法打开指纹预览") {
-                                val id = store.beginPreview(target, draft.artwork, draft.staged)
-                                openPreview(id, target)
-                            }
-                        },
-                    ) {
-                        Icon(
-                            painter = rememberSymbolPainter(MiuixIcons.Symbol.FingerprintFacePassword),
-                            contentDescription = "预览",
-                            tint = if (canPreview) scheme.onSurface else scheme.disabledOnSecondaryVariant,
-                        )
-                    }
-                },
-            )
-        },
         bottomBar = {
             GlassNavigationBar(
                 items = Page.entries.map { GlassNavigationItem(ImageVector.vectorResource(it.icon), it.title) },
@@ -301,20 +293,12 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 defaultWindowInsetsPadding = false,
-                trailingAction = if (editing) {
+                trailingAction = if (selectedScene != null && changedDraft != null) {
                     {
-                        val label = "应用到${scene.title}"
+                        val label = "应用到${selectedScene.title}"
+                        val canApply = state.connected && !busy && changedDraft.isReady
                         GlassIconButton(
-                            onClick = {
-                                if (canApply) {
-                                    val target = scene
-                                    submit("保存失败，请检查 LSPosed 连接") {
-                                        store.save(target, draft.artwork, draft.staged)
-                                        drafts.remove(target)
-                                        notice("已应用到${target.title}")
-                                    }
-                                }
-                            },
+                            onClick = { if (canApply) applyDraft(selectedScene) },
                             modifier = if (canApply) Modifier else Modifier.clearAndSetSemantics {
                                 contentDescription = label
                                 role = Role.Button
@@ -336,97 +320,158 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
             )
         },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().layerBackdrop(backdrop).background(scheme.surface)
-                .padding(padding).consumeWindowInsets(padding).displayCutoutPadding().statusBarsPadding()
-                .verticalScroll(scroll).padding(
-                    start = if (page == Page.HOME) 16.dp else 20.dp,
-                    end = if (page == Page.HOME) 16.dp else 20.dp,
-                    bottom = 14.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (page == Page.HOME) {
-                FingerprintHome(
-                    state = state,
-                    checkingConnection = checkingConnection,
-                    rootResult = rootResult,
-                    checkingRoot = checkingRoot,
-                    onCheckRoot = { requestRoot(restart = false) },
-                    onRestartSystemUi = { requestRoot(restart = true) },
-                    onScene = { target -> page = if (target == Scene.LOCKSCREEN) Page.LIGHT else Page.DARK },
-                    onSettings = { page = Page.SETTINGS },
-                )
-            } else if (page == Page.SETTINGS) {
-                FingerprintSwitches(
-                    state.config,
-                    connected = state.connected,
-                    busy = busy,
-                    onChange = { change -> submit("无法保存开关") { store.updateSwitches(change) } },
-                )
-            } else {
-                ArtworkPreview(draft, scene, store, state.connected)
-                val contentEdit: (Artwork) -> Unit = { drafts[scene] = draft.copy(artwork = it) }
-                ArtworkControls(
-                    draft,
-                    enabled = !busy,
-                    onType = { type ->
-                        if (type != draft.artwork.type) {
-                            val edited = if (type == ArtworkType.SYSTEM) Artwork()
-                            else draft.artwork.copy(type = type, asset = null)
-                            drafts[scene] = Draft(edited)
-                        }
-                    },
-                    onEdit = contentEdit,
-                    onPick = {
-                        pickingScene = scene
-                        pickingType = draft.artwork.type
-                        picker.launch(
-                            if (pickingType == ArtworkType.MOTION) arrayOf("image/gif", "image/webp")
-                            else arrayOf("image/png", "image/jpeg", "image/webp"),
-                        )
-                    },
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton(
-                        "同步到${other.title}",
-                        onClick = {
-                            submit("无法同步素材") {
-                                val bytes = draft.staged ?: draft.artwork.asset?.let { store.readAsset(it) }
-                                drafts[other] = Draft(draft.artwork.copy(asset = null), bytes)
-                                page = if (other == Scene.LOCKSCREEN) Page.LIGHT else Page.DARK
-                                notice("已复制，点右下角的勾生效")
-                            }
+        AnimatedContent(
+            targetState = page,
+            modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).background(scheme.surface)
+                .padding(padding).consumeWindowInsets(padding).clipToBounds(),
+            transitionSpec = {
+                val direction = if (targetState.ordinal > initialState.ordinal) SlideDirection.Start else SlideDirection.End
+                val slide = tween<IntOffset>(250, easing = EaseOut)
+                slideIntoContainer(direction, slide) togetherWith slideOutOfContainer(direction, slide)
+            },
+            label = "Fingerprint page",
+        ) { visiblePage ->
+            val active = visiblePage == page
+            val scene = visiblePage.scene
+            if (visiblePage == Page.HOME) {
+                FingerprintPageLayout(visiblePage) {
+                    FingerprintHome(
+                        state = state,
+                        checkingConnection = checkingConnection,
+                        rootResult = rootResult,
+                        checkingRoot = checkingRoot,
+                        onCheckRoot = { if (active) requestRoot(restart = false) },
+                        onRestartSystemUi = { if (active) requestRoot(restart = true) },
+                        onScene = { target ->
+                            if (active) page = if (target == Scene.LOCKSCREEN) Page.LIGHT else Page.DARK
                         },
-                        modifier = Modifier.weight(1f),
-                        minHeight = 48.dp,
-                        enabled = !busy && (draft.staged != null || draft.artwork.isReady) &&
-                            draft.artwork.type != ArtworkType.SYSTEM,
-                    )
-                    TextButton(
-                        "恢复默认",
-                        onClick = {
-                            val target = scene
-                            submit("无法恢复默认样式") {
-                                if (applied.type != ArtworkType.SYSTEM) store.save(target, Artwork(), null)
-                                drafts.remove(target)
-                                notice("已恢复系统图标")
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        minHeight = 48.dp,
-                        enabled = !busy && (draft.artwork.type != ArtworkType.SYSTEM || applied.type != ArtworkType.SYSTEM),
+                        onSettings = { if (active) page = Page.SETTINGS },
                     )
                 }
-                if (!state.connected) {
-                    Text(
-                        "请在 LSPosed 启用模块并勾选「系统界面」",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceVariantSummary,
+            } else if (scene == null) {
+                FingerprintPageLayout(visiblePage) {
+                    FingerprintSwitches(
+                        state.config,
+                        connected = state.connected,
+                        busy = busy || !active,
+                        onChange = { change -> submit("无法保存开关") { store.updateSwitches(change) } },
                     )
+                }
+            } else {
+                val applied = state.config.artwork(scene)
+                val draft = drafts[scene] ?: Draft(applied)
+                val other = if (scene == Scene.LOCKSCREEN) Scene.ALWAYS_ON else Scene.LOCKSCREEN
+                val canPreview = active && state.connected && !busy && draft.isReady
+                FingerprintPageLayout(
+                    visiblePage,
+                    actions = {
+                        IconButton(
+                            enabled = canPreview,
+                            minWidth = 48.dp,
+                            minHeight = 48.dp,
+                            onClick = {
+                                submit("无法打开指纹预览") {
+                                    val id = store.beginPreview(scene, draft.artwork, draft.staged)
+                                    openPreview(id, scene)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.FingerprintFacePassword),
+                                contentDescription = "预览",
+                                tint = if (canPreview) scheme.onSurface else scheme.disabledOnSecondaryVariant,
+                            )
+                        }
+                    },
+                ) {
+                    ArtworkPreview(draft, scene, store, state.connected)
+                    val contentEdit: (Artwork) -> Unit = { drafts[scene] = draft.copy(artwork = it) }
+                    ArtworkControls(
+                        draft,
+                        enabled = active && !busy,
+                        onType = { type ->
+                            if (type != draft.artwork.type) {
+                                val edited = if (type == ArtworkType.SYSTEM) Artwork()
+                                else draft.artwork.copy(type = type, asset = null)
+                                drafts[scene] = Draft(edited)
+                            }
+                        },
+                        onEdit = contentEdit,
+                        onPick = {
+                            pickingScene = scene
+                            pickingType = draft.artwork.type
+                            picker.launch(
+                                if (pickingType == ArtworkType.MOTION) arrayOf("image/gif", "image/webp")
+                                else arrayOf("image/png", "image/jpeg", "image/webp"),
+                            )
+                        },
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextButton(
+                            "同步到${other.title}",
+                            onClick = {
+                                submit("无法同步素材") {
+                                    val bytes = draft.staged ?: draft.artwork.asset?.let { store.readAsset(it) }
+                                    drafts[other] = Draft(draft.artwork.copy(asset = null), bytes)
+                                    page = if (other == Scene.LOCKSCREEN) Page.LIGHT else Page.DARK
+                                    notice("已复制，点右下角的勾生效")
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            minHeight = 48.dp,
+                            enabled = active && !busy && draft.isReady && draft.artwork.type != ArtworkType.SYSTEM,
+                        )
+                        TextButton(
+                            "恢复默认",
+                            onClick = {
+                                val target = scene
+                                submit("无法恢复默认样式") {
+                                    if (applied.type != ArtworkType.SYSTEM) store.save(target, Artwork(), null)
+                                    drafts.remove(target)
+                                    notice("已恢复系统图标")
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            minHeight = 48.dp,
+                            enabled = active && !busy &&
+                                (draft.artwork.type != ArtworkType.SYSTEM || applied.type != ArtworkType.SYSTEM),
+                        )
+                    }
+                    if (!state.connected) {
+                        Text(
+                            "请在 LSPosed 启用模块并勾选「系统界面」",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariantSummary,
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FingerprintPageLayout(
+    page: Page,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val home = page == Page.HOME
+    val insets = if (home) {
+        Modifier.displayCutoutPadding().statusBarsPadding()
+    } else {
+        Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+    }
+    val horizontalPadding = if (home) 16.dp else 20.dp
+    Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+        if (!home) SmallTopAppBar(title = stringResource(R.string.app_name), actions = actions)
+        Column(
+            Modifier.fillMaxSize().then(insets).verticalScroll(scroll)
+                .padding(start = horizontalPadding, end = horizontalPadding, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content,
+        )
     }
 }
 

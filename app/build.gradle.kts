@@ -22,8 +22,8 @@ android {
         applicationId = "top.onering.hyperfingerprint"
         minSdk = 34
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.0.9"
+        versionCode = 11
+        versionName = "1.0.10"
     }
 
     signingConfigs {
@@ -58,6 +58,7 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc04")
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
