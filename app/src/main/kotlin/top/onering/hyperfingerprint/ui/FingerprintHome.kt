@@ -37,15 +37,19 @@ import androidx.compose.ui.unit.sp
 import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ProfileState
+import top.onering.hyperfingerprint.config.RootResult
 import top.onering.hyperfingerprint.config.Scene
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
 import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.Key
 import top.yukonga.miuix.kmp.icon.symbol.PhoneIcon
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -55,6 +59,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun FingerprintHome(
     state: ProfileState,
     checkingConnection: Boolean,
+    rootResult: RootResult?,
+    checkingRoot: Boolean,
+    onCheckRoot: () -> Unit,
+    onRestartSystemUi: () -> Unit,
     onScene: (Scene) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -71,15 +79,49 @@ internal fun FingerprintHome(
         else -> artwork.type.title
     }
 
-    Text(
-        stringResource(R.string.app_name),
-        modifier = Modifier.padding(start = 6.dp, top = 36.dp, bottom = 2.dp).semantics { heading() },
-        color = MiuixTheme.colorScheme.onSurface,
-        fontSize = 32.sp,
-        fontWeight = FontWeight.SemiBold,
-    )
+    Row(
+        Modifier.fillMaxWidth().padding(start = 6.dp, top = 28.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.app_name),
+            modifier = Modifier.weight(1f).semantics { heading() },
+            color = MiuixTheme.colorScheme.onSurface,
+            fontSize = 32.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        IconButton(
+            minWidth = 48.dp,
+            minHeight = 48.dp,
+            enabled = !checkingRoot,
+            onClick = onRestartSystemUi,
+        ) {
+            val scheme = MiuixTheme.colorScheme
+            Icon(
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh),
+                contentDescription = "重启系统界面",
+                tint = if (checkingRoot) scheme.disabledOnSecondaryVariant else scheme.onSurface,
+            )
+        }
+    }
     ConnectionCard(state.connected, checkingConnection, version)
     Card(Modifier.fillMaxWidth()) {
+        ArrowPreference(
+            title = "Root 权限",
+            summary = when {
+                checkingRoot -> "正在检查"
+                else -> when (rootResult) {
+                    null -> "点按检查或授权"
+                    RootResult.GRANTED, RootResult.RESTART_FAILED -> "已授权"
+                    RootResult.REQUIRED -> "未授权"
+                    RootResult.TIMED_OUT -> "授权检查超时"
+                }
+            },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            startAction = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.Key), null) },
+            enabled = !checkingRoot,
+            onClick = onCheckRoot,
+        )
         ArrowPreference(
             title = "亮屏锁屏",
             summary = appearance(config.lockscreen, config.lockscreenEnabled),

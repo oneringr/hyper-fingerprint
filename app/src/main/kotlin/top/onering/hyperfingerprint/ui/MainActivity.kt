@@ -72,7 +72,9 @@ import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.FingerprintApplication
 import top.onering.hyperfingerprint.config.FingerprintConfig
 import top.onering.hyperfingerprint.config.ProfileStore
+import top.onering.hyperfingerprint.config.RootResult
 import top.onering.hyperfingerprint.config.Scene
+import top.onering.hyperfingerprint.config.checkRoot
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -185,6 +187,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
     val drafts = remember { mutableStateMapOf<Scene, Draft>() }
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     var busy by remember { mutableStateOf(false) }
+    var checkingRoot by remember { mutableStateOf(false) }
+    var rootResult by rememberSaveable { mutableStateOf<RootResult?>(null) }
     var pickingScene by rememberSaveable { mutableStateOf(Scene.LOCKSCREEN) }
     var pickingType by rememberSaveable { mutableStateOf(ArtworkType.IMAGE) }
     val editing = page.scene != null
@@ -204,6 +208,25 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
     }
 
     fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun requestRoot(restart: Boolean) {
+        if (checkingRoot) return
+        checkingRoot = true
+        scopes.launch {
+            try {
+                val result = checkRoot(restartSystemUi = restart)
+                rootResult = result
+                when (result) {
+                    RootResult.GRANTED -> if (restart) notice("正在重启系统界面") else Unit
+                    RootResult.REQUIRED -> notice("请在 Root 管理器中为「澎湃指纹」授权")
+                    RootResult.TIMED_OUT -> notice("Root 授权超时，请重试")
+                    RootResult.RESTART_FAILED -> notice("无法重启系统界面")
+                }
+            } finally {
+                checkingRoot = false
+            }
+        }
+    }
+
     fun submit(error: String, action: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -327,6 +350,10 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
                 FingerprintHome(
                     state = state,
                     checkingConnection = checkingConnection,
+                    rootResult = rootResult,
+                    checkingRoot = checkingRoot,
+                    onCheckRoot = { requestRoot(restart = false) },
+                    onRestartSystemUi = { requestRoot(restart = true) },
                     onScene = { target -> page = if (target == Scene.LOCKSCREEN) Page.LIGHT else Page.DARK },
                     onSettings = { page = Page.SETTINGS },
                 )
