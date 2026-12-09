@@ -1,10 +1,11 @@
-package top.onering.hyperfingerprint.config
+package top.onering.hyperfingerprint.ui
 
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import top.onering.hyperfingerprint.config.Artwork
 
-class ArtworkGuides(density: Float) {
+internal class ArtworkGuides(density: Float) {
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density

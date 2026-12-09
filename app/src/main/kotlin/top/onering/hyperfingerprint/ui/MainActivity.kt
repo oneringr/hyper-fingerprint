@@ -37,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -60,6 +61,9 @@ import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.ColorPicker
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -68,8 +72,12 @@ import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -98,7 +106,6 @@ class MainActivity : ComponentActivity() {
         try {
             BiometricPrompt.Builder(this)
                 .setTitle("${scene.title}指纹预览")
-                .setSubtitle("实线为原始大小，虚线为最大尺寸")
                 .setAllowedAuthenticators(strong)
                 .setNegativeButton("关闭", mainExecutor) { _, _ -> closePreview(id) }
                 .build()
@@ -202,20 +209,25 @@ private fun FingerprintEditor(store: ProfileStore, openPreview: (String, Scene) 
             SmallTopAppBar(
                 title = "澎湃指纹",
                 actions = {
-                    TextButton(
-                        "预览",
-                        enabled = state.connected && !busy && ready,
+                    val canPreview = state.connected && !busy && ready
+                    IconButton(
+                        enabled = canPreview,
+                        minWidth = 48.dp,
+                        minHeight = 48.dp,
                         onClick = {
                             val target = scene
                             submit("无法打开指纹预览") {
-                                val id = store.beginPreview(
-                                    target, draft.artwork, draft.staged,
-                                    scheme.onSurface.toArgb(), scheme.primary.toArgb(),
-                                )
+                                val id = store.beginPreview(target, draft.artwork, draft.staged)
                                 openPreview(id, target)
                             }
                         },
-                    )
+                    ) {
+                        Icon(
+                            painter = rememberSymbolPainter(MiuixIcons.Symbol.FingerprintFacePassword),
+                            contentDescription = "预览",
+                            tint = if (canPreview) scheme.onSurface else scheme.disabledOnSecondaryVariant,
+                        )
+                    }
                 },
             )
         },
@@ -387,6 +399,7 @@ private fun ArtworkControls(
                 SizeControl("字号", "${artwork.fontSize} sp", artwork.fontSize, Artwork.FONT_RANGE, enabled) {
                     onEdit(artwork.copy(fontSize = it))
                 }
+                TextColorPicker(artwork.color, enabled) { onEdit(artwork.copy(color = it)) }
             } else {
                 val action = if (draft.staged != null || artwork.asset != null) "更换" else "选择"
                 TextButton(
@@ -400,9 +413,6 @@ private fun ArtworkControls(
                     onEdit(artwork.copy(scale = it))
                 }
             }
-        }
-        if (artwork.type == ArtworkType.TEXT) {
-            Palette(artwork.color, enabled) { onEdit(artwork.copy(color = it)) }
         }
     }
 }
@@ -431,18 +441,43 @@ private fun SizeControl(
 }
 
 @Composable
-private fun Palette(selected: Int, enabled: Boolean, onColor: (Int) -> Unit) {
-    val colors = listOf(
-        "白色" to 0xFFFFFFFF.toInt(), "黑色" to 0xFF14171F.toInt(), "蓝色" to 0xFF86C9FF.toInt(),
-        "青色" to 0xFF76E2CD.toInt(), "黄色" to 0xFFFFD276.toInt(), "粉色" to 0xFFFCA9CA.toInt(),
-    )
-    OverlayDropdownPreference(
-        items = colors.map { it.first },
-        selectedIndex = colors.indexOfFirst { it.second == selected }.coerceAtLeast(0),
-        title = "文字颜色",
+private fun TextColorPicker(selected: Int, enabled: Boolean, onColor: (Int) -> Unit) {
+    var showPicker by rememberSaveable { mutableStateOf(false) }
+    var picked by rememberSaveable { mutableStateOf(selected) }
+    TextButton(
+        text = "文字颜色",
+        onClick = {
+            picked = selected
+            showPicker = true
+        },
+        modifier = Modifier.fillMaxWidth(),
+        minHeight = 48.dp,
         enabled = enabled,
-        onSelectedIndexChange = { onColor(colors[it].second) },
     )
+    OverlayDialog(
+        show = showPicker,
+        title = "文字颜色",
+        onDismissRequest = { showPicker = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            ColorPicker(
+                color = Color(picked),
+                onColorChanged = { picked = it.toArgb() },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton("取消", onClick = { showPicker = false }, modifier = Modifier.weight(1f))
+                TextButton(
+                    "确定",
+                    onClick = {
+                        onColor(picked)
+                        showPicker = false
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
+            }
+        }
+    }
 }
 
 @Composable

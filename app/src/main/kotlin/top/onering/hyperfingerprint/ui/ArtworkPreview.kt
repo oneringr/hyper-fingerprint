@@ -24,7 +24,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.onering.hyperfingerprint.config.Artwork
-import top.onering.hyperfingerprint.config.ArtworkGuides
 import top.onering.hyperfingerprint.config.ArtworkPlayback
 import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.PreparedArtwork
@@ -55,7 +54,7 @@ internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, con
         Box(Modifier.fillMaxWidth().height(172.dp)) {
             AndroidView(
                 factory = { PreviewView(it) },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().padding(start = 12.dp, top = 28.dp, end = 12.dp, bottom = 10.dp),
                 onReset = null,
                 onRelease = { it.release() },
                 update = {
@@ -123,19 +122,20 @@ private class PreviewView(context: Context) : View(context) {
         val density = resources.displayMetrics.density
         val x = width / 2f
         val y = height / 2f
-        val reference = 64 * density
+        val reference = minOf(width, height) * 100f / Artwork.SCALE_RANGE.last
+        val previewScale = reference / (64f * density)
         val content = if (artwork.type == ArtworkType.TEXT) text else image
         if (content != null) {
             val textSize = TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_SP, artwork.fontSize.toFloat(), resources.displayMetrics,
             )
-            content.draw(canvas, artwork, width, height, reference, textSize, playback?.frozen == true)
+            content.draw(canvas, artwork, width, height, reference, textSize * previewScale, playback?.frozen == true)
         } else if (artwork.type == ArtworkType.SYSTEM) {
             paint.color = originalColor
             paint.strokeWidth = 2 * density
             paint.strokeCap = Paint.Cap.ROUND
             for (radius in 5..17 step 4) {
-                val r = radius * density
+                val r = radius * reference / 64f
                 canvas.drawArc(x - r, y - r, x + r, y + r, 132f, 270f, false, paint)
             }
         }

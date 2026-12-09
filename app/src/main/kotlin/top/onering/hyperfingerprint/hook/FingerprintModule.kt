@@ -16,9 +16,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import top.onering.hyperfingerprint.config.Artwork
-import top.onering.hyperfingerprint.config.ArtworkGuides
 import top.onering.hyperfingerprint.config.ArtworkPlayback
-import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.FingerprintConfig
 import top.onering.hyperfingerprint.config.PreparedArtwork
 import top.onering.hyperfingerprint.config.PromptPreview
@@ -45,10 +43,9 @@ class FingerprintModule : XposedModule() {
     private data class Presentation(
         val view: View,
         val target: Target,
-        val rendered: Rendered?,
+        val rendered: Rendered,
         val preview: PromptPreview?,
         val playback: ArtworkPlayback?,
-        val guides: ArtworkGuides?,
         var referenceSize: Float,
         var pressed: Boolean,
     )
@@ -136,7 +133,7 @@ class FingerprintModule : XposedModule() {
                 Target.APP_PROMPT -> if (preview != null) preview.rendered
                 else current.lockscreen?.takeIf { current.config.appPromptEnabled }
             }
-            if (rendered == null && preview == null) {
+            if (rendered == null) {
                 endPresentation(view)
                 return@intercept chain.proceed()
             }
@@ -148,33 +145,23 @@ class FingerprintModule : XposedModule() {
             } ?: minOf(iconWidth.getInt(null), iconHeight.getInt(null)).toFloat()
             val canvas = chain.args[0] as Canvas
             val session = presentation(view, target, rendered, preview?.spec, reference, pressed)
-            val result = if (rendered == null) {
-                chain.proceed()
-            } else {
-                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                val textSize = TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_SP, rendered.settings.fontSize.toFloat(), view.resources.displayMetrics,
-                )
-                rendered.artwork.draw(
-                    canvas, rendered.settings, view.width, view.height, reference, textSize,
-                    freeze = session.playback?.frozen == true,
-                )
-                if (nativeAnimation && stockBitmap != null) {
-                    drawNativeForeground(view, canvas, stockBitmap, frameScale.getFloat(view))
-                }
-                null
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            val textSize = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, rendered.settings.fontSize.toFloat(), view.resources.displayMetrics,
+            )
+            rendered.artwork.draw(
+                canvas, rendered.settings, view.width, view.height, reference, textSize,
+                freeze = session.playback?.frozen == true,
+            )
+            if (nativeAnimation && stockBitmap != null) {
+                drawNativeForeground(view, canvas, stockBitmap, frameScale.getFloat(view))
             }
-            if (preview != null) {
-                session.guides?.draw(
-                    canvas, view.width, view.height, reference, preview.spec.originalColor, preview.spec.maximumColor,
-                )
-            }
-            result
+            null
         }
     }
 
     private fun presentation(
-        view: View, target: Target, rendered: Rendered?, preview: PromptPreview?, reference: Float, pressed: Boolean,
+        view: View, target: Target, rendered: Rendered, preview: PromptPreview?, reference: Float, pressed: Boolean,
     ): Presentation {
         val session = present
         val newPresentation = session == null || session.view !== view || session.target != target ||
@@ -183,21 +170,20 @@ class FingerprintModule : XposedModule() {
             session.referenceSize = reference
             if (session.pressed != pressed) {
                 session.pressed = pressed
-                if (pressed && rendered != null) {
+                if (pressed) {
                     log(Log.INFO, TAG, "Kept ${rendered.settings.type} during $target press")
                 }
             }
             return session
         }
         session?.playback?.close()
-        val playback = rendered?.artwork?.animation?.let {
+        val playback = rendered.artwork.animation?.let {
             val once = target == Target.ALWAYS_ON || preview?.scene == Scene.ALWAYS_ON
             ArtworkPlayback(view, it, once).apply { start() }
         }
-        val guides = preview?.let { ArtworkGuides(view.resources.displayMetrics.density) }
         val surface = if (preview == null) target.name else "PREVIEW"
-        log(Log.INFO, TAG, "Rendered ${rendered?.settings?.type ?: ArtworkType.SYSTEM} in $surface")
-        return Presentation(view, target, rendered, preview, playback, guides, reference, pressed)
+        log(Log.INFO, TAG, "Rendered ${rendered.settings.type} in $surface")
+        return Presentation(view, target, rendered, preview, playback, reference, pressed)
             .also { present = it }
     }
 

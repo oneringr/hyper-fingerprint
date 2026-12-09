@@ -99,13 +99,13 @@ class ProfileStore {
         if (replaced != null && replaced !in updated.assets()) discardAsset(replaced)
     }
 
-    suspend fun beginPreview(scene: Scene, artwork: Artwork, staged: ByteArray?, originalColor: Int, maximumColor: Int) =
+    suspend fun beginPreview(scene: Scene, artwork: Artwork, staged: ByteArray?) =
         write {
             val id = UUID.randomUUID().toString()
             val temporary = staged?.let { "asset_$id" }
             val selected = if (temporary == null) artwork else artwork.copy(asset = temporary)
             require(selected.isReady)
-            val preview = PromptPreview(id, selected, scene, originalColor, maximumColor, temporary)
+            val preview = PromptPreview(id, selected, scene, temporary)
             val previous = readPreview()
             try {
                 if (temporary != null) writeAsset(temporary, staged)

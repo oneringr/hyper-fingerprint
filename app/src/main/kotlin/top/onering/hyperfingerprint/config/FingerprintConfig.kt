@@ -10,16 +10,12 @@ data class PromptPreview(
     val id: String,
     val artwork: Artwork,
     val scene: Scene,
-    val originalColor: Int,
-    val maximumColor: Int,
     val temporaryAsset: String?,
 ) {
     fun encode(): String = JSONObject()
         .put("id", id)
         .put("artwork", artwork.encode())
         .put("scene", scene.name)
-        .put("originalColor", originalColor)
-        .put("maximumColor", maximumColor)
         .put("temporaryAsset", temporaryAsset ?: "")
         .toString()
 
@@ -33,8 +29,6 @@ data class PromptPreview(
                 id = json.getString("id"),
                 artwork = Artwork.read(json.getJSONObject("artwork")),
                 scene = Scene.valueOf(json.getString("scene")),
-                originalColor = json.getInt("originalColor"),
-                maximumColor = json.getInt("maximumColor"),
                 temporaryAsset = json.optString("temporaryAsset").takeIf(Artwork.ASSET_NAME::matches),
             )
         }
@@ -66,7 +60,7 @@ data class Artwork(
 
     companion object {
         const val MAX_TEXT = 32
-        val SCALE_RANGE = 50..180
+        val SCALE_RANGE = 25..300
         val FONT_RANGE = 12..48
         val ASSET_NAME = Regex("asset_[a-f0-9-]{36}")
 
