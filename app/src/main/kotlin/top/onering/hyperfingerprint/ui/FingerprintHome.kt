@@ -2,7 +2,7 @@ package top.onering.hyperfingerprint.ui
 
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,14 +10,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -38,10 +43,8 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Error1
 import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
 import top.yukonga.miuix.kmp.icon.symbol.Info
-import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.PhoneIcon
 import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -124,45 +127,63 @@ private fun ConnectionCard(connected: Boolean, checking: Boolean, version: Strin
         connected -> Triple(
             "LSPosed 已连接",
             if (dark) Color(0xFF132D21) else Color(0xFFE6F6EB),
-            if (dark) Color(0xFF3DD68C) else Color(0xFF218358),
+            if (dark) Color(0xFF3DD68C) else Color(0xFF30A46C),
         )
         checking -> Triple("正在连接 LSPosed", scheme.surfaceContainer, scheme.onSurfaceVariantSummary)
         else -> Triple(
             "LSPosed 未连接",
             if (dark) Color(0xFF3B1219) else Color(0xFFFEEBEC),
-            if (dark) Color(0xFFFF9592) else Color(0xFFCE2C31),
+            if (dark) Color(0xFFFF9592) else Color(0xFFE5484D),
         )
-    }
-    val symbol = when {
-        connected -> MiuixIcons.Symbol.Ok
-        checking -> MiuixIcons.Symbol.FingerprintFacePassword
-        else -> MiuixIcons.Symbol.Error1
     }
 
     Card(
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        insideMargin = PaddingValues(18.dp),
         colors = CardDefaults.defaultColors(color = background, contentColor = scheme.onSurface),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 110.dp)) {
+            if (!checking || connected) {
+                ConnectionMark(connected, accent, Modifier.matchParentSize())
+            }
+            Column(
+                Modifier.align(Alignment.CenterStart).padding(
+                    start = 18.dp,
+                    end = if (checking && !connected) 18.dp else 82.dp,
+                    top = 18.dp,
+                    bottom = 18.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 Text(title, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
                 Text("模块版本 $version", fontSize = 14.sp)
-                if (!connected && !checking) {
-                    Text("在 LSPosed 启用模块并勾选「系统界面」", fontSize = 14.sp)
+                if (!checking && !connected) {
+                    Text("在 LSPosed 启用模块\n作用域选择「系统界面」", fontSize = 14.sp)
                 }
             }
-            Box(
-                Modifier.size(60.dp).border(2.dp, accent.copy(alpha = 0.30f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(rememberSymbolPainter(symbol), null, Modifier.size(32.dp), tint = accent)
+        }
+    }
+}
+
+@Composable
+private fun ConnectionMark(connected: Boolean, color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val center = Offset(size.width - 29.dp.toPx(), size.height - 24.dp.toPx())
+        val stroke = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawCircle(color, radius = 41.dp.toPx(), center = center, style = stroke)
+        val mark = Path().apply {
+            if (connected) {
+                moveTo(center.x - 20.dp.toPx(), center.y + 4.dp.toPx())
+                lineTo(center.x - 8.dp.toPx(), center.y + 16.dp.toPx())
+                lineTo(center.x + 20.dp.toPx(), center.y - 13.dp.toPx())
+            } else {
+                val reach = 15.dp.toPx()
+                moveTo(center.x - reach, center.y - reach)
+                lineTo(center.x + reach, center.y + reach)
+                moveTo(center.x - reach, center.y + reach)
+                lineTo(center.x + reach, center.y - reach)
             }
         }
+        drawPath(mark, color, style = stroke)
     }
 }
 

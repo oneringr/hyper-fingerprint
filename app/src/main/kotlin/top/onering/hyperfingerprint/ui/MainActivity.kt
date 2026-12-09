@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +53,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,14 +80,18 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ColorPalette
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.NavigationBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
 import top.yukonga.miuix.kmp.icon.symbol.Ok
@@ -185,6 +194,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
     val other = if (scene == Scene.LOCKSCREEN) Scene.ALWAYS_ON else Scene.LOCKSCREEN
     val ready = draft.staged != null || draft.artwork.isReady
     val scheme = MiuixTheme.colorScheme
+    val backdrop = rememberLayerBackdrop()
     val canApply = state.connected && !busy && ready && (draft.staged != null || draft.artwork != applied)
     val scroll = rememberSaveable(page, saver = ScrollState.Saver) { ScrollState(0) }
     var checkingConnection by remember { mutableStateOf(true) }
@@ -259,50 +269,52 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
             )
         },
         bottomBar = {
-            NavigationBar(
+            GlassNavigationBar(
+                items = Page.entries.map { GlassNavigationItem(ImageVector.vectorResource(it.icon), it.title) },
+                selectedIndex = page.ordinal,
+                onSelect = { if (!busy) page = Page.entries[it] },
+                backdrop = backdrop,
                 modifier = Modifier.imePadding().navigationBarsPadding()
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                color = Color.Transparent,
-                showDivider = false,
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 defaultWindowInsetsPadding = false,
-            ) {
-                for (item in Page.entries) {
-                    NavigationBarItem(
-                        selected = page == item,
-                        onClick = { page = item },
-                        icon = ImageVector.vectorResource(item.icon),
-                        label = item.title,
-                        enabled = !busy,
-                    )
-                }
-                if (editing) {
-                    IconButton(
-                        enabled = canApply,
-                        modifier = Modifier.padding(start = 8.dp),
-                        minWidth = 52.dp,
-                        minHeight = 52.dp,
-                        onClick = {
-                            val target = scene
-                            submit("保存失败，请检查 LSPosed 连接") {
-                                store.save(target, draft.artwork, draft.staged)
-                                drafts.remove(target)
-                                notice("已应用到${target.title}")
-                            }
-                        },
-                    ) {
-                        Icon(
-                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
-                            contentDescription = "应用到${scene.title}",
-                            tint = if (canApply) scheme.onBackground else scheme.disabledOnSecondaryVariant,
-                        )
+                trailingAction = if (editing) {
+                    {
+                        val label = "应用到${scene.title}"
+                        GlassIconButton(
+                            onClick = {
+                                if (canApply) {
+                                    val target = scene
+                                    submit("保存失败，请检查 LSPosed 连接") {
+                                        store.save(target, draft.artwork, draft.staged)
+                                        drafts.remove(target)
+                                        notice("已应用到${target.title}")
+                                    }
+                                }
+                            },
+                            modifier = if (canApply) Modifier else Modifier.clearAndSetSemantics {
+                                contentDescription = label
+                                role = Role.Button
+                                disabled()
+                            },
+                            backdrop = backdrop,
+                            size = GlassNavigationBarDefaults.Height,
+                        ) {
+                            Icon(
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
+                                contentDescription = label,
+                                tint = if (canApply) scheme.onBackground else scheme.disabledOnSecondaryVariant,
+                            )
+                        }
                     }
-                }
-            }
+                } else {
+                    null
+                },
+            )
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize()
+            Modifier.fillMaxSize().layerBackdrop(backdrop).background(scheme.surface)
                 .padding(padding).consumeWindowInsets(padding).displayCutoutPadding().statusBarsPadding()
                 .verticalScroll(scroll).padding(
                     start = if (page == Page.HOME) 16.dp else 20.dp,
