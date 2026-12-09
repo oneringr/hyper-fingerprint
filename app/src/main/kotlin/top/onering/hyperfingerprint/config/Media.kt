@@ -27,7 +27,7 @@ class PreparedArtwork(
     private val drawable: Drawable? = null,
     private val firstFrame: Bitmap? = null,
 ) {
-    val animation = drawable as? AnimatedImageDrawable
+    val animation = (drawable as? AnimatedImageDrawable)?.let { ArtworkPlayback.Animation(it) }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
