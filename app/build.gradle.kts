@@ -1,3 +1,7 @@
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.Properties
 
 plugins {
@@ -5,6 +9,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+abstract class BuildTime : ValueSource<String, ValueSourceParameters.None> {
+    override fun obtain(): String = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)
+        .withZone(ZoneId.of("Asia/Shanghai"))
+        .format(Instant.now())
+}
+
+val buildTime = providers.of(BuildTime::class.java) {}
 val signingDir = providers.environmentVariable("HYPER_FINGERPRINT_SIGNING_DIR")
     .orElse("signing").map { file(it) }
 val signingProperties = Properties().apply {
@@ -22,8 +33,9 @@ android {
         applicationId = "top.onering.hyperfingerprint"
         minSdk = 34
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.0.11"
+        versionCode = 13
+        versionName = "1.0.12"
+        buildConfigField("String", "BUILD_TIME", "\"${buildTime.get()}\"")
     }
 
     signingConfigs {
@@ -44,7 +56,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

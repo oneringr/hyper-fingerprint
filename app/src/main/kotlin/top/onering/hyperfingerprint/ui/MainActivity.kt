@@ -345,7 +345,6 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
                         onScene = { target ->
                             if (active) page = if (target == Scene.LOCKSCREEN) Page.LIGHT else Page.DARK
                         },
-                        onSettings = { if (active) page = Page.SETTINGS },
                     )
                 }
             } else if (scene == null) {
@@ -650,15 +649,21 @@ private fun FingerprintSwitches(
     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
         SwitchPreference(
             config.lockscreenEnabled, { value -> onChange { it.copy(lockscreenEnabled = value) } },
-            title = "亮屏锁屏", enabled = enabled,
+            title = "亮屏锁屏",
+            summary = "锁屏点亮时使用「亮屏」页的样式。关闭后使用系统图标。",
+            enabled = enabled,
         )
         SwitchPreference(
             config.alwaysOnEnabled, { value -> onChange { it.copy(alwaysOnEnabled = value) } },
-            title = "息屏显示", enabled = enabled,
+            title = "息屏显示",
+            summary = "息屏显示指纹时使用「息屏」页的样式。关闭后使用系统图标。",
+            enabled = enabled,
         )
         SwitchPreference(
             config.appPromptEnabled, { value -> onChange { it.copy(appPromptEnabled = value) } },
-            title = "应用内指纹验证", summary = "使用亮屏样式", enabled = enabled,
+            title = "应用内指纹验证",
+            summary = "应用调起系统指纹弹窗时使用「亮屏」页的样式。关闭后使用系统图标。",
+            enabled = enabled,
         )
     }
     if (!connected) {

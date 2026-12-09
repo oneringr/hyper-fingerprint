@@ -1,6 +1,5 @@
 package top.onering.hyperfingerprint.ui
 
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -24,7 +22,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -34,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.onering.hyperfingerprint.BuildConfig
 import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ProfileState
@@ -45,7 +43,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Key
 import top.yukonga.miuix.kmp.icon.symbol.PhoneIcon
@@ -64,13 +61,7 @@ internal fun FingerprintHome(
     onCheckRoot: () -> Unit,
     onRestartSystemUi: () -> Unit,
     onScene: (Scene) -> Unit,
-    onSettings: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val version = remember(context) {
-        context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-            .versionName.orEmpty()
-    }
     val config = state.config
 
     fun appearance(artwork: Artwork, enabled: Boolean): String = when {
@@ -104,7 +95,7 @@ internal fun FingerprintHome(
             )
         }
     }
-    ConnectionCard(state.connected, checkingConnection, version)
+    ConnectionCard(state.connected, checkingConnection)
     Card(Modifier.fillMaxWidth()) {
         ArrowPreference(
             title = "Root 权限",
@@ -134,12 +125,6 @@ internal fun FingerprintHome(
             startAction = { HomeSceneIcon(R.drawable.ic_nav_dark) },
             onClick = { onScene(Scene.ALWAYS_ON) },
         )
-        ArrowPreference(
-            title = "应用内指纹验证",
-            summary = appearance(config.lockscreen, config.appPromptEnabled),
-            startAction = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.FingerprintFacePassword), null) },
-            onClick = onSettings,
-        )
     }
     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -162,7 +147,7 @@ private fun HomeSceneIcon(resource: Int) {
 }
 
 @Composable
-private fun ConnectionCard(connected: Boolean, checking: Boolean, version: String) {
+private fun ConnectionCard(connected: Boolean, checking: Boolean) {
     val dark = isSystemInDarkTheme()
     val scheme = MiuixTheme.colorScheme
     val (title, background, accent) = when {
@@ -197,7 +182,8 @@ private fun ConnectionCard(connected: Boolean, checking: Boolean, version: Strin
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(title, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                Text("模块版本 $version", fontSize = 14.sp)
+                Text("模块版本 ${BuildConfig.VERSION_NAME}", fontSize = 14.sp)
+                Text("构建时间 ${BuildConfig.BUILD_TIME}", fontSize = 14.sp)
                 if (!checking && !connected) {
                     Text("在 LSPosed 启用模块\n作用域选择「系统界面」", fontSize = 14.sp)
                 }
