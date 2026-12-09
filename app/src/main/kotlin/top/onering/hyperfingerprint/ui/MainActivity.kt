@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -45,7 +44,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -53,7 +51,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -471,7 +468,6 @@ private fun SizeControl(
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
             enabled = enabled,
             valueRange = range.first.toFloat()..range.last.toFloat(),
-            height = 20.dp,
         )
     }
 }
@@ -508,19 +504,15 @@ private fun TextColorPicker(selected: Int, enabled: Boolean, onColor: (Int) -> U
             val alpha = (color.alpha * 100).roundToInt() / 100f
             Text("RGBA: $red, $green, $blue, $alpha", fontSize = 14.sp)
 
-            val density = LocalDensity.current
-            // ColorPalette sizes its grid and alpha strip together in dp.
-            CompositionLocalProvider(LocalDensity provides Density(density.density * 0.85f, density.fontScale)) {
-                ColorPalette(
-                    color = color,
-                    onColorChanged = { next ->
-                        val updated = if (next.alpha == color.alpha) next else color.copy(alpha = next.alpha)
-                        picked = updated.toArgb()
-                        hex = colorHex(picked)
-                    },
-                    showPreview = false,
-                )
-            }
+            ColorPalette(
+                color = color,
+                onColorChanged = { next ->
+                    val updated = if (next.alpha == color.alpha) next else color.copy(alpha = next.alpha)
+                    picked = updated.toArgb()
+                    hex = colorHex(picked)
+                },
+                showPreview = false,
+            )
             TextField(
                 value = hex,
                 onValueChange = { input ->

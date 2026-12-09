@@ -22,8 +22,8 @@ android {
         applicationId = "top.onering.hyperfingerprint"
         minSdk = 34
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
     }
 
     signingConfigs {
