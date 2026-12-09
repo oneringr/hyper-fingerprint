@@ -15,6 +15,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,10 +24,13 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -41,9 +45,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -61,19 +71,24 @@ import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.ColorPicker
+import top.yukonga.miuix.kmp.basic.ColorPalette
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.NavigationBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -165,6 +180,18 @@ private fun FingerprintEditor(store: ProfileStore, openPreview: (String, Scene) 
     val other = if (scene == Scene.LOCKSCREEN) Scene.ALWAYS_ON else Scene.LOCKSCREEN
     val ready = draft.staged != null || draft.artwork.isReady
     val scheme = MiuixTheme.colorScheme
+    val backdrop = rememberLayerBackdrop()
+    val brightIcon = ImageVector.vectorResource(R.drawable.ic_nav_light)
+    val darkIcon = ImageVector.vectorResource(R.drawable.ic_nav_dark)
+    val settingsIcon = ImageVector.vectorResource(R.drawable.ic_nav_settings)
+    val navigationItems = remember(brightIcon, darkIcon, settingsIcon) {
+        listOf(
+            GlassNavigationItem(brightIcon, "亮屏"),
+            GlassNavigationItem(darkIcon, "息屏"),
+            GlassNavigationItem(settingsIcon, "设置"),
+        )
+    }
+    val canApply = state.connected && !busy && ready && (draft.staged != null || draft.artwork != applied)
     val scroll = rememberSaveable(scene, settingsOpen, saver = ScrollState.Saver) { ScrollState(0) }
 
     fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -232,68 +259,63 @@ private fun FingerprintEditor(store: ProfileStore, openPreview: (String, Scene) 
             )
         },
         bottomBar = {
-            Column(Modifier.fillMaxWidth().background(scheme.surface).imePadding()) {
-                if (!settingsOpen) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!state.connected) {
-                            Text(
-                                "请在 LSPosed 启用模块并勾选「系统界面」",
-                                fontSize = 12.sp,
-                                color = scheme.onSurfaceVariantSummary,
-                            )
+            Column(Modifier.fillMaxWidth().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!settingsOpen && !state.connected) {
+                    Text(
+                        "请在 LSPosed 启用模块并勾选「系统界面」",
+                        Modifier.padding(horizontal = 20.dp),
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariantSummary,
+                    )
+                }
+                GlassNavigationBar(
+                    items = navigationItems,
+                    selectedIndex = if (settingsOpen) 2 else scene.ordinal,
+                    onSelect = { index ->
+                        if (!busy) {
+                            settingsOpen = index == 2
+                            Scene.entries.getOrNull(index)?.let { scene = it }
                         }
-                        TextButton(
-                            "应用到${scene.title}",
-                            onClick = {
-                                val target = scene
-                                submit("保存失败，请检查 LSPosed 连接") {
-                                    store.save(target, draft.artwork, draft.staged)
-                                    drafts.remove(target)
-                                    notice("已应用到${target.title}")
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = state.connected && !busy && ready && (draft.staged != null || draft.artwork != applied),
-                            minHeight = 50.dp,
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                        )
-                    }
-                }
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = !settingsOpen && scene == Scene.LOCKSCREEN,
-                        onClick = {
-                            scene = Scene.LOCKSCREEN
-                            settingsOpen = false
-                        },
-                        icon = ImageVector.vectorResource(R.drawable.ic_nav_light),
-                        label = "亮屏", enabled = !busy,
-                    )
-                    NavigationBarItem(
-                        selected = !settingsOpen && scene == Scene.ALWAYS_ON,
-                        onClick = {
-                            scene = Scene.ALWAYS_ON
-                            settingsOpen = false
-                        },
-                        icon = ImageVector.vectorResource(R.drawable.ic_nav_dark),
-                        label = "息屏", enabled = !busy,
-                    )
-                    NavigationBarItem(
-                        selected = settingsOpen,
-                        onClick = { settingsOpen = true },
-                        icon = ImageVector.vectorResource(R.drawable.ic_nav_settings),
-                        label = "设置", enabled = !busy,
-                    )
-                }
+                    },
+                    backdrop = backdrop,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    trailingAction = if (settingsOpen) null else {
+                        {
+                            val label = "应用到${scene.title}"
+                            GlassIconButton(
+                                onClick = {
+                                    if (canApply) {
+                                        val target = scene
+                                        submit("保存失败，请检查 LSPosed 连接") {
+                                            store.save(target, draft.artwork, draft.staged)
+                                            drafts.remove(target)
+                                            notice("已应用到${target.title}")
+                                        }
+                                    }
+                                },
+                                modifier = if (canApply) Modifier else Modifier.clearAndSetSemantics {
+                                    contentDescription = label
+                                    role = Role.Button
+                                    disabled()
+                                },
+                                backdrop = backdrop,
+                                size = GlassNavigationBarDefaults.Height,
+                            ) {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
+                                    contentDescription = label,
+                                    tint = if (canApply) scheme.onBackground else scheme.disabledOnSecondaryVariant,
+                                )
+                            }
+                        }
+                    },
+                )
             }
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).displayCutoutPadding()
+            Modifier.fillMaxSize().layerBackdrop(backdrop).background(scheme.surface)
+                .padding(padding).consumeWindowInsets(padding).displayCutoutPadding()
                 .verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -335,7 +357,7 @@ private fun FingerprintEditor(store: ProfileStore, openPreview: (String, Scene) 
                                 val bytes = draft.staged ?: draft.artwork.asset?.let { store.readAsset(it) }
                                 drafts[other] = Draft(draft.artwork.copy(asset = null), bytes)
                                 scene = other
-                                notice("已复制，点应用生效")
+                                notice("已复制，点右下角的勾生效")
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -442,24 +464,28 @@ private fun SizeControl(
         Text(label, fontSize = 14.sp)
         Text(valueLabel, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
-    Slider(
-        value = value.toFloat(),
-        onValueChange = { onChange(it.roundToInt()) },
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-        enabled = enabled,
-        valueRange = range.first.toFloat()..range.last.toFloat(),
-        height = 48.dp,
-    )
+    Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.roundToInt()) },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            enabled = enabled,
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            height = 20.dp,
+        )
+    }
 }
 
 @Composable
 private fun TextColorPicker(selected: Int, enabled: Boolean, onColor: (Int) -> Unit) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
     var picked by rememberSaveable { mutableStateOf(selected) }
+    var hex by rememberSaveable { mutableStateOf(colorHex(selected)) }
     TextButton(
         text = "文字颜色",
         onClick = {
             picked = selected
+            hex = colorHex(selected)
             showPicker = true
         },
         modifier = Modifier.fillMaxWidth(),
@@ -471,10 +497,43 @@ private fun TextColorPicker(selected: Int, enabled: Boolean, onColor: (Int) -> U
         title = "文字颜色",
         onDismissRequest = { showPicker = false },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            ColorPicker(
-                color = Color(picked),
-                onColorChanged = { picked = it.toArgb() },
+        Column(
+            Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val color = Color(picked)
+            val red = (color.red * 255).roundToInt()
+            val green = (color.green * 255).roundToInt()
+            val blue = (color.blue * 255).roundToInt()
+            val alpha = (color.alpha * 100).roundToInt() / 100f
+            Text("RGBA: $red, $green, $blue, $alpha", fontSize = 14.sp)
+
+            val density = LocalDensity.current
+            // ColorPalette sizes its grid and alpha strip together in dp.
+            CompositionLocalProvider(LocalDensity provides Density(density.density * 0.85f, density.fontScale)) {
+                ColorPalette(
+                    color = color,
+                    onColorChanged = { next ->
+                        val updated = if (next.alpha == color.alpha) next else color.copy(alpha = next.alpha)
+                        picked = updated.toArgb()
+                        hex = colorHex(picked)
+                    },
+                    showPreview = false,
+                )
+            }
+            TextField(
+                value = hex,
+                onValueChange = { input ->
+                    val digits = input.trim().removePrefix("#").uppercase()
+                    if (digits.length <= 8 && digits.all { it in '0'..'9' || it in 'A'..'F' }) {
+                        hex = digits
+                        val argb = if (digits.length == 6) "FF$digits" else digits
+                        if (argb.length == 8) picked = argb.toUInt(16).toInt()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "HEX" },
+                singleLine = true,
+                leadingIcon = { Text("HEX: #", Modifier.padding(start = 12.dp, end = 2.dp)) },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TextButton("取消", onClick = { showPicker = false }, modifier = Modifier.weight(1f))
@@ -485,12 +544,15 @@ private fun TextColorPicker(selected: Int, enabled: Boolean, onColor: (Int) -> U
                         showPicker = false
                     },
                     modifier = Modifier.weight(1f),
+                    enabled = hex.length == 6 || hex.length == 8,
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                 )
             }
         }
     }
 }
+
+private fun colorHex(color: Int): String = color.toUInt().toString(16).uppercase().padStart(8, '0')
 
 @Composable
 private fun FingerprintSwitches(
