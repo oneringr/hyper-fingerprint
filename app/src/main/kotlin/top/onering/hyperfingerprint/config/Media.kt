@@ -42,10 +42,11 @@ class PreparedArtwork(
         height: Int,
         referenceSize: Float,
         textSizePx: Float,
+        density: Float,
         freeze: Boolean,
     ) {
-        val centerX = width / 2f
-        val centerY = height / 2f
+        val centerX = width / 2f + settings.offsetX * density
+        val centerY = height / 2f + settings.offsetY * density
         if (settings.type == ArtworkType.TEXT) {
             paint.color = settings.color
             paint.textSize = textSizePx

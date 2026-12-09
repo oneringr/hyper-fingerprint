@@ -8,10 +8,10 @@ import java.lang.reflect.Method
 internal class PreviewOwner private constructor(private val dialog: Field, private val packageName: Method) {
     @Volatile private var controller: Any? = null
 
-    fun isEditorPrompt(): Boolean {
-        val instance = controller ?: return false
-        val current = dialog.get(instance) ?: return false
-        return packageName.invoke(current) == "top.onering.hyperfingerprint"
+    fun callingPackage(): String? {
+        val instance = controller ?: return null
+        val current = dialog.get(instance) ?: return null
+        return packageName.invoke(current) as? String
     }
 
     companion object {

@@ -42,6 +42,8 @@ data class Artwork(
     val scale: Int = 100,
     val fontSize: Int = 24,
     val color: Int = -1,
+    val offsetX: Int = 0,
+    val offsetY: Int = 0,
 ) {
     val isReady: Boolean
         get() = when (type) {
@@ -57,11 +59,14 @@ data class Artwork(
         .put("scale", scale)
         .put("fontSize", fontSize)
         .put("color", color)
+        .put("offsetX", offsetX)
+        .put("offsetY", offsetY)
 
     companion object {
         const val MAX_TEXT = 32
         val SCALE_RANGE = 25..300
         val FONT_RANGE = 12..48
+        val OFFSET_RANGE = -32..32
         val ASSET_NAME = Regex("asset_[a-f0-9-]{36}")
 
         fun read(json: JSONObject?): Artwork {
@@ -74,6 +79,8 @@ data class Artwork(
                 scale = json.optInt("scale", 100).coerceIn(SCALE_RANGE),
                 fontSize = json.optInt("fontSize", 24).coerceIn(FONT_RANGE),
                 color = json.optInt("color", -1),
+                offsetX = json.optInt("offsetX").coerceIn(OFFSET_RANGE),
+                offsetY = json.optInt("offsetY").coerceIn(OFFSET_RANGE),
             )
         }
     }

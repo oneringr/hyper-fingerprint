@@ -413,8 +413,20 @@ private fun ArtworkControls(
                     onEdit(artwork.copy(scale = it))
                 }
             }
+            SizeControl("左右偏移", offsetLabel(artwork.offsetX, "左", "右"), artwork.offsetX, Artwork.OFFSET_RANGE, enabled) {
+                onEdit(artwork.copy(offsetX = it))
+            }
+            SizeControl("上下偏移", offsetLabel(artwork.offsetY, "上", "下"), artwork.offsetY, Artwork.OFFSET_RANGE, enabled) {
+                onEdit(artwork.copy(offsetY = it))
+            }
         }
     }
+}
+
+private fun offsetLabel(value: Int, negative: String, positive: String): String = when {
+    value < 0 -> "$negative ${-value} dp"
+    value > 0 -> "$positive $value dp"
+    else -> "0 dp"
 }
 
 @Composable

@@ -1,12 +1,14 @@
 package top.onering.hyperfingerprint.hook
 
 import android.content.SharedPreferences
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
 import android.view.View
@@ -21,6 +23,7 @@ import top.onering.hyperfingerprint.config.FingerprintConfig
 import top.onering.hyperfingerprint.config.PreparedArtwork
 import top.onering.hyperfingerprint.config.PromptPreview
 import top.onering.hyperfingerprint.config.Scene
+import top.onering.hyperfingerprint.config.StockFingerprint
 import top.onering.hyperfingerprint.config.canDrawArtwork
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
@@ -53,6 +56,11 @@ class FingerprintModule : XposedModule() {
     @Volatile private var snapshot = Snapshot()
     private var present: Presentation? = null
     @Volatile private var editorView: WeakReference<View>? = null
+    @Volatile private var aodPressUntil = 0L
+    private var scheduledAodEnd = 0L
+    private var keepingAodAcrossWake = false
+    private var referenceDensity = 0
+    private val referenceSizes = FloatArray(Scene.entries.size) { Float.NaN }
     private val frameMatrix = Matrix()
     private var prefs: SharedPreferences? = null
     private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -78,6 +86,7 @@ class FingerprintModule : XposedModule() {
         val prefix = "com.miui.keyguard.biometrics.fod."
         val drawingView = classLoader.loadClass(prefix + "MiuiGxzwAnimationView")
         val container = classLoader.loadClass(prefix + "MiuiGxzwAnimView\$MiuiGxzwAnimViewInternal")
+        val iconView = classLoader.loadClass(prefix + "MiuiGxzwIconView")
         val keyguardLayout = classLoader.loadClass(prefix + "GxzwNoRotateFrameLayout")
         val bitmap = drawingView.getField("mBitmap")
         val background = drawingView.getField("mBackgroundBitmap")
@@ -86,6 +95,10 @@ class FingerprintModule : XposedModule() {
         val dozing = container.getDeclaredField("mDozing").apply { isAccessible = true }
         val collecting = container.getDeclaredField("mCollecting").apply { isAccessible = true }
         val keyguard = keyguardLayout.getDeclaredField("mKeyguardAuthen").apply { isAccessible = true }
+        val iconDozing = iconView.getDeclaredField("mDozing").apply { isAccessible = true }
+        val touchDown = iconView.getDeclaredField("mTouchDown").apply { isAccessible = true }
+        val onTouchDown = iconView.getDeclaredMethod("onTouchDown")
+        val onTouchUp = iconView.getDeclaredMethod("onTouchUp", Boolean::class.javaPrimitiveType)
         val onDraw = drawingView.getDeclaredMethod("onDraw", Canvas::class.java)
         val clear = drawingView.getDeclaredMethod("clearAnimationSurface")
         val utils = classLoader.loadClass(prefix + "MiuiGxzwUtils")
@@ -98,6 +111,19 @@ class FingerprintModule : XposedModule() {
             null
         }
 
+        hook(onTouchDown).setId("hyperfingerprint.touch-down").intercept { chain ->
+            val owner = chain.thisObject
+            if (!touchDown.getBoolean(owner)) {
+                aodPressUntil = if (iconDozing.getBoolean(owner)) Long.MAX_VALUE else 0L
+            }
+            chain.proceed()
+        }
+        hook(onTouchUp).setId("hyperfingerprint.touch-up").intercept { chain ->
+            if (touchDown.getBoolean(chain.thisObject) && aodPressUntil == Long.MAX_VALUE) {
+                aodPressUntil = SystemClock.uptimeMillis() + AOD_WAKE_HANDOFF_MS
+            }
+            chain.proceed()
+        }
         hook(clear).setId("hyperfingerprint.clear").intercept { chain ->
             val view = chain.thisObject as View
             if (!container.isInstance(view.parent) || !collecting.getBoolean(view.parent)) endPresentation(view)
@@ -118,13 +144,19 @@ class FingerprintModule : XposedModule() {
                 endPresentation(view)
                 return@intercept chain.proceed()
             }
+            val isDozing = dozing.getBoolean(owner)
+            val keyguardAuth = keyguard.getBoolean(owner)
+            val callingPackage = if (isDozing || keyguardAuth) null else previewOwner?.callingPackage()
+            val keepAod = !isDozing && callingPackage == null && retainAodAcrossWake(view)
+            if (keepAod && !keepingAodAcrossWake) log(Log.INFO, TAG, "Kept AOD artwork across fingerprint wake")
+            keepingAodAcrossWake = keepAod
             val target = when {
-                dozing.getBoolean(owner) -> Target.ALWAYS_ON
-                keyguard.getBoolean(owner) -> Target.LOCKSCREEN
+                isDozing || keepAod -> Target.ALWAYS_ON
+                keyguardAuth -> Target.LOCKSCREEN
                 else -> Target.APP_PROMPT
             }
             val current = snapshot
-            val isEditor = target == Target.APP_PROMPT && previewOwner?.isEditorPrompt() == true
+            val isEditor = callingPackage == "top.onering.hyperfingerprint"
             if (isEditor && editorView?.get() !== view) editorView = WeakReference(view)
             val preview = current.preview?.takeIf { isEditor }
             val rendered = when (target) {
@@ -137,7 +169,8 @@ class FingerprintModule : XposedModule() {
                 endPresentation(view)
                 return@intercept chain.proceed()
             }
-            val reference = if (nativeAnimation) {
+            val scene = preview?.spec?.scene ?: if (target == Target.ALWAYS_ON) Scene.ALWAYS_ON else Scene.LOCKSCREEN
+            val reference = stockReference(view.resources, scene) ?: if (nativeAnimation) {
                 val nativeBackground = (background.get(view) as? Bitmap)?.takeUnless { it.isRecycled }
                 nativeBackground?.let { minOf(it.width, it.height).toFloat() } ?: previous?.referenceSize
             } else {
@@ -151,6 +184,7 @@ class FingerprintModule : XposedModule() {
             )
             rendered.artwork.draw(
                 canvas, rendered.settings, view.width, view.height, reference, textSize,
+                view.resources.displayMetrics.density,
                 freeze = session.playback?.frozen == true,
             )
             if (nativeAnimation && stockBitmap != null) {
@@ -158,6 +192,39 @@ class FingerprintModule : XposedModule() {
             }
             null
         }
+    }
+
+    private fun retainAodAcrossWake(view: View): Boolean {
+        val until = aodPressUntil
+        if (until == 0L) return false
+        if (until == Long.MAX_VALUE) return true
+        val remaining = until - SystemClock.uptimeMillis()
+        if (remaining <= 0) return false
+        if (scheduledAodEnd != until) {
+            scheduledAodEnd = until
+            view.postInvalidateDelayed(remaining)
+        }
+        return true
+    }
+
+    private fun stockReference(resources: Resources, scene: Scene): Float? {
+        val density = resources.displayMetrics.densityDpi
+        if (referenceDensity != density) {
+            referenceDensity = density
+            referenceSizes.fill(Float.NaN)
+        }
+        val index = scene.ordinal
+        if (referenceSizes[index].isNaN()) {
+            val stock = try {
+                StockFingerprint.decode(resources, scene)
+            } catch (_: Resources.NotFoundException) {
+                null
+            }
+            referenceSizes[index] = stock?.edge ?: 0f
+            stock?.bitmap?.recycle()
+            if (stock != null) log(Log.INFO, TAG, "Stock $scene artwork: ${stock.edge.toInt()} px at $density dpi")
+        }
+        return referenceSizes[index].takeIf { it > 0f }
     }
 
     private fun presentation(
@@ -257,5 +324,7 @@ class FingerprintModule : XposedModule() {
 
     private companion object {
         const val TAG = "HyperFingerprint"
+        // The last GXZW frames can outlive onTouchUp as SystemUI switches off dozing.
+        const val AOD_WAKE_HANDOFF_MS = 600L
     }
 }
