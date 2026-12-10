@@ -2,9 +2,29 @@ package top.onering.hyperfingerprint.config
 
 import org.json.JSONObject
 
-enum class Scene { LOCKSCREEN, ALWAYS_ON }
+enum class Scene { LOCKSCREEN, ALWAYS_ON, APP }
 
 enum class ArtworkType { SYSTEM, MOTION, IMAGE, TEXT }
+
+enum class PressMode { SYSTEM, OFF, CUSTOM }
+
+data class PressEffect(
+    val mode: PressMode = PressMode.SYSTEM,
+    val artwork: Artwork = Artwork(type = ArtworkType.MOTION, scale = 250),
+) {
+    internal fun encode() = JSONObject().put("mode", mode.name).put("artwork", artwork.encode())
+
+    companion object {
+        internal fun read(json: JSONObject?): PressEffect {
+            if (json == null) return PressEffect()
+            val mode = PressMode.entries.firstOrNull { it.name == json.optString("mode") }
+                ?: return PressEffect()
+            val artwork = Artwork.read(json.optJSONObject("artwork")).takeIf { it.type == ArtworkType.MOTION }
+                ?: return PressEffect(mode)
+            return PressEffect(mode, artwork)
+        }
+    }
+}
 
 data class ArtworkEffect(val enabled: Boolean, val size: Int, val color: Int) {
     val opacity: Int get() = ((color ushr 24) * 100 + 127) / 255
@@ -42,6 +62,7 @@ data class PromptPreview(
     val scene: Scene,
     val temporaryAsset: String?,
     val temporaryCache: String?,
+    val pressEffect: PressEffect? = null,
 ) {
     fun encode(): String = JSONObject()
         .put("id", id)
@@ -49,6 +70,7 @@ data class PromptPreview(
         .put("scene", scene.name)
         .put("temporaryAsset", temporaryAsset ?: "")
         .put("temporaryCache", temporaryCache ?: "")
+        .put("pressEffect", pressEffect?.encode())
         .toString()
 
     companion object {
@@ -63,6 +85,7 @@ data class PromptPreview(
                 scene = Scene.valueOf(json.getString("scene")),
                 temporaryAsset = json.optString("temporaryAsset").takeIf(Artwork.ASSET_NAME::matches),
                 temporaryCache = json.optString("temporaryCache").takeIf(ArtworkCache.NAME::matches),
+                pressEffect = json.optJSONObject("pressEffect")?.let(PressEffect::read),
             )
         }
     }
@@ -139,28 +162,48 @@ data class Artwork(
 data class FingerprintConfig(
     val lockscreen: Artwork = Artwork(),
     val alwaysOn: Artwork = Artwork(),
+    val app: Artwork = Artwork(),
+    val lockscreenPress: PressEffect = PressEffect(),
+    val alwaysOnPress: PressEffect = PressEffect(),
     val lockscreenEnabled: Boolean = true,
     val alwaysOnEnabled: Boolean = true,
     val appPromptEnabled: Boolean = true,
+    val appPressEnabled: Boolean = false,
 ) {
     fun artwork(scene: Scene) = when (scene) {
         Scene.LOCKSCREEN -> lockscreen
         Scene.ALWAYS_ON -> alwaysOn
+        Scene.APP -> app
     }
 
     fun withArtwork(scene: Scene, artwork: Artwork) = when (scene) {
         Scene.LOCKSCREEN -> copy(lockscreen = artwork)
         Scene.ALWAYS_ON -> copy(alwaysOn = artwork)
+        Scene.APP -> copy(app = artwork)
     }
 
-    fun assets(): Set<String> = setOfNotNull(lockscreen.asset, alwaysOn.asset, lockscreen.cache?.name, alwaysOn.cache?.name)
+    fun pressEffect(scene: Scene) = if (scene == Scene.ALWAYS_ON) alwaysOnPress else lockscreenPress
+
+    fun withPressEffect(scene: Scene, effect: PressEffect) = when (scene) {
+        Scene.LOCKSCREEN -> copy(lockscreenPress = effect)
+        Scene.ALWAYS_ON -> copy(alwaysOnPress = effect)
+        Scene.APP -> error("App prompts follow the lockscreen press effect")
+    }
+
+    fun assets(): Set<String> =
+        listOf(lockscreen, alwaysOn, app, lockscreenPress.artwork, alwaysOnPress.artwork)
+            .flatMap { listOfNotNull(it.asset, it.cache?.name) }.toSet()
 
     fun encode(): String = JSONObject()
         .put("lockscreen", lockscreen.encode())
         .put("alwaysOn", alwaysOn.encode())
+        .put("app", app.encode())
+        .put("lockscreenPress", lockscreenPress.encode())
+        .put("alwaysOnPress", alwaysOnPress.encode())
         .put("lockscreenEnabled", lockscreenEnabled)
         .put("alwaysOnEnabled", alwaysOnEnabled)
         .put("appPromptEnabled", appPromptEnabled)
+        .put("appPressEnabled", appPressEnabled)
         .toString()
 
     companion object {
@@ -170,12 +213,17 @@ data class FingerprintConfig(
         fun decode(value: String?): FingerprintConfig {
             if (value.isNullOrEmpty()) return FingerprintConfig()
             val json = JSONObject(value)
+            val lockscreen = Artwork.read(json.optJSONObject("lockscreen"))
             return FingerprintConfig(
-                lockscreen = Artwork.read(json.optJSONObject("lockscreen")),
+                lockscreen = lockscreen,
                 alwaysOn = Artwork.read(json.optJSONObject("alwaysOn")),
+                app = json.optJSONObject("app")?.let(Artwork::read) ?: lockscreen,
+                lockscreenPress = PressEffect.read(json.optJSONObject("lockscreenPress")),
+                alwaysOnPress = PressEffect.read(json.optJSONObject("alwaysOnPress")),
                 lockscreenEnabled = json.optBoolean("lockscreenEnabled", true),
                 alwaysOnEnabled = json.optBoolean("alwaysOnEnabled", true),
                 appPromptEnabled = json.optBoolean("appPromptEnabled", true),
+                appPressEnabled = json.optBoolean("appPressEnabled", false),
             )
         }
     }

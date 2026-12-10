@@ -90,9 +90,32 @@ class ProfileStore(private val app: Application) {
         write { saveArtwork(scene, artwork, staged) }
     }.await()
 
+    suspend fun savePressEffect(scene: Scene, effect: PressEffect, staged: ByteArray?) = worker.async {
+        write {
+            val original = readConfig(preferences)
+            val previous = original.pressEffect(scene).artwork
+            if (effect.mode == PressMode.CUSTOM) {
+                require(effect.artwork.type == ArtworkType.MOTION)
+                saveMedia(scene, effect.artwork, staged, previous, original) { selected ->
+                    original.withPressEffect(scene, effect.copy(artwork = selected))
+                }
+            } else {
+                publish(original.withPressEffect(scene, effect.copy(artwork = previous)))
+            }
+        }
+    }.await()
+
     private suspend fun Connection.saveArtwork(scene: Scene, artwork: Artwork, staged: ByteArray?) {
         val original = readConfig(preferences)
-        val previous = original.artwork(scene)
+        saveMedia(scene, artwork, staged, original.artwork(scene), original) { selected ->
+            original.withArtwork(scene, selected)
+        }
+    }
+
+    private suspend fun Connection.saveMedia(
+        scene: Scene, artwork: Artwork, staged: ByteArray?, previous: Artwork,
+        original: FingerprintConfig, update: (Artwork) -> FingerprintConfig,
+    ) {
         val newAsset = staged?.let { "asset_${UUID.randomUUID()}" }
         val selected = artwork.copy(asset = newAsset ?: artwork.asset, cache = null)
         require(selected.isReady) { "请先选择素材或输入文字" }
@@ -103,7 +126,7 @@ class ProfileStore(private val app: Application) {
             if (selected.type != ArtworkType.SYSTEM && cache == null) {
                 cache = render(scene, selected, staged)
             }
-            val updated = original.withArtwork(scene, selected.copy(cache = cache))
+            val updated = update(selected.copy(cache = cache))
             publish(updated)
             (original.assets() - updated.assets()).forEach { discardAsset(it) }
         } catch (failure: Exception) {
@@ -114,31 +137,49 @@ class ProfileStore(private val app: Application) {
     }
 
     suspend fun beginPreview(scene: Scene, artwork: Artwork, staged: ByteArray?) =
+        write { preparePreview(scene, artwork, staged, null) }
+
+    suspend fun beginPressPreview(scene: Scene, effect: PressEffect, staged: ByteArray?) =
         write {
-            val id = UUID.randomUUID().toString()
-            val temporary = staged?.let { "asset_$id" }
-            val selected = artwork.copy(asset = temporary ?: artwork.asset, cache = null)
-            require(selected.isReady)
-            val saved = readConfig(preferences).artwork(scene)
-            val shared = saved.cache?.takeIf { selected.sameRasterAs(saved) }
-            val previous = readPreview()
-            var temporaryCache: ArtworkCache? = null
-            try {
-                if (temporary != null) writeAsset(temporary, staged)
-                if (shared == null && selected.hasContour && selected.type != ArtworkType.SYSTEM) {
-                    temporaryCache = render(scene, selected, staged)
-                }
-                val preview = PromptPreview(id, selected.copy(cache = shared ?: temporaryCache),
-                    scene, temporary, temporaryCache?.name)
-                check(preferences.edit().putString(PromptPreview.KEY, preview.encode()).commit())
-            } catch (failure: Exception) {
-                temporary?.let { discardAsset(it) }
-                temporaryCache?.let { discardAsset(it.name) }
-                throw failure
-            }
-            previous?.let { discardPreviewFiles(it) }
-            id
+            val config = readConfig(preferences)
+            val enabled = if (scene == Scene.ALWAYS_ON) config.alwaysOnEnabled else config.lockscreenEnabled
+            val artwork = if (enabled && config.artwork(scene).isReady) config.artwork(scene) else Artwork()
+            preparePreview(scene, artwork, staged, effect)
         }
+
+    private suspend fun Connection.preparePreview(
+        scene: Scene, artwork: Artwork, staged: ByteArray?, effect: PressEffect?,
+    ): String {
+        val config = readConfig(preferences)
+        val id = UUID.randomUUID().toString()
+        val temporary = staged?.let { "asset_$id" }
+        val customEffect = effect?.takeIf { it.mode == PressMode.CUSTOM }
+        val chosen = customEffect?.artwork ?: artwork
+        val selected = chosen.copy(asset = temporary ?: chosen.asset, cache = null)
+        require(selected.isReady)
+        val saved = if (customEffect != null) config.pressEffect(scene).artwork else config.artwork(scene)
+        val shared = saved.cache?.takeIf { selected.sameRasterAs(saved) }
+        val previous = readPreview()
+        var temporaryCache: ArtworkCache? = null
+        try {
+            if (temporary != null) writeAsset(temporary, staged)
+            if (shared == null && selected.type != ArtworkType.SYSTEM && (customEffect != null || selected.hasContour)) {
+                temporaryCache = render(scene, selected, staged)
+            }
+            val prepared = selected.copy(cache = shared ?: temporaryCache)
+            val preview = PromptPreview(
+                id, if (customEffect != null) artwork else prepared, scene, temporary, temporaryCache?.name,
+                customEffect?.copy(artwork = prepared) ?: effect,
+            )
+            check(preferences.edit().putString(PromptPreview.KEY, preview.encode()).commit())
+        } catch (failure: Exception) {
+            temporary?.let { discardAsset(it) }
+            temporaryCache?.let { discardAsset(it.name) }
+            throw failure
+        }
+        previous?.let { discardPreviewFiles(it) }
+        return id
+    }
 
     fun endPreview(id: String) {
         worker.launch {

@@ -62,7 +62,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, connected: Boolean) {
+internal fun ArtworkPreview(
+    draft: Draft, scene: Scene, store: ProfileStore, connected: Boolean, effect: Draft? = null, showGuide: Boolean = true,
+) {
     val artwork = draft.artwork
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -78,28 +80,8 @@ internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, con
             }
         }
     }
-    val source by produceState<ByteArray?>(null, artwork.type, draft.staged, artwork.asset, connected) {
-        value = null
-        if (artwork.type != ArtworkType.MOTION && artwork.type != ArtworkType.IMAGE) return@produceState
-        try {
-            value = draft.staged ?: artwork.asset?.let { store.readAsset(it) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A disconnected service or incomplete edit leaves the preview empty.
-        }
-    }
-    val loaded by produceState<PreparedArtwork?>(null, artwork.type, source) {
-        value = null
-        val bytes = source ?: return@produceState
-        try {
-            value = withContext(Dispatchers.IO) { prepareArtwork(artwork, bytes) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // The editor can still replace an unavailable source.
-        }
-    }
+    val source = artworkSource(draft, store, connected)
+    val loaded = previewArtwork(artwork, source)
     val metrics = context.resources.displayMetrics
     val edge = stock?.edge ?: StockFingerprint.FALLBACK_DP * metrics.density
     var resumed by remember { mutableStateOf(false) }
@@ -107,6 +89,8 @@ internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, con
         resumed = true
         onPauseOrDispose { resumed = false }
     }
+    val effectSource = artworkSource(effect, store, connected)
+    val effectImage = previewArtwork(effect?.artwork, effectSource)
     val wallpaper by produceState<LockscreenWallpaper?>(null, context, scene, resumed, density.density) {
         if (scene == Scene.LOCKSCREEN && resumed) value = readLockscreenWallpaper(context)
     }
@@ -124,9 +108,45 @@ internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, con
             modifier = Modifier.fillMaxWidth().height(240.dp),
             onReset = null,
             onRelease = { it.release() },
-            update = { it.update(artwork, loaded, contour, stock, wallpaper, alwaysOn, guideColor.toArgb()) },
+            update = {
+                it.update(artwork, loaded, contour, stock, wallpaper, alwaysOn, guideColor.toArgb(), showGuide)
+                it.updateEffect(effect?.artwork, effectImage.takeIf { resumed })
+            },
         )
     }
+}
+
+@Composable
+private fun artworkSource(draft: Draft?, store: ProfileStore, connected: Boolean): ByteArray? {
+    val artwork = draft?.artwork
+    val source by produceState<ByteArray?>(null, artwork?.type, draft?.staged, artwork?.asset, connected) {
+        value = null
+        if (artwork?.type != ArtworkType.MOTION && artwork?.type != ArtworkType.IMAGE) return@produceState
+        try {
+            value = draft.staged ?: artwork.asset?.let { store.readAsset(it) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A disconnected service or incomplete edit leaves the preview empty.
+        }
+    }
+    return source
+}
+
+@Composable
+private fun previewArtwork(artwork: Artwork?, source: ByteArray?): PreparedArtwork? {
+    val loaded by produceState<PreparedArtwork?>(null, artwork?.type, source) {
+        value = null
+        if (artwork == null || source == null) return@produceState
+        try {
+            value = withContext(Dispatchers.IO) { prepareArtwork(artwork, source) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The editor can still replace an unavailable source.
+        }
+    }
+    return loaded
 }
 
 @Composable
@@ -213,6 +233,10 @@ private class PreviewView(context: Context) : View(context) {
     private var wallpaper: LockscreenWallpaper? = null
     private var once = false
     private var playback: ArtworkPlayback? = null
+    private var effectArtwork: Artwork? = null
+    private var effectImage: PreparedArtwork? = null
+    private var effectPlayback: ArtworkPlayback? = null
+    private var showGuide = true
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val stockPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val contourPaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -230,10 +254,12 @@ private class PreviewView(context: Context) : View(context) {
         background: LockscreenWallpaper?,
         playOnce: Boolean,
         original: Int,
+        showGuide: Boolean,
     ) {
         val raw = prepared.takeIf { outlined == null }
         if (image !== raw || once != playOnce) {
-            release()
+            playback?.close()
+            playback = null
             image = raw
             once = playOnce
             if (isAttachedToWindow) startPlayback()
@@ -254,6 +280,16 @@ private class PreviewView(context: Context) : View(context) {
             positionWallpaper()
         }
         originalColor = original
+        this.showGuide = showGuide
+        invalidate()
+    }
+
+    fun updateEffect(settings: Artwork?, prepared: PreparedArtwork?) {
+        effectArtwork = settings
+        if (effectImage === prepared) return
+        effectPlayback?.close()
+        effectImage = prepared
+        effectPlayback = if (isAttachedToWindow) startEffectPlayback() else null
         invalidate()
     }
 
@@ -261,9 +297,13 @@ private class PreviewView(context: Context) : View(context) {
         playback = image?.animation?.let { ArtworkPlayback(this, it, once).apply { start() } }
     }
 
+    private fun startEffectPlayback() =
+        effectImage?.animation?.let { ArtworkPlayback(this, it, once = false).apply { start() } }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         startPlayback()
+        effectPlayback = startEffectPlayback()
     }
 
     override fun onDetachedFromWindow() {
@@ -274,6 +314,8 @@ private class PreviewView(context: Context) : View(context) {
     fun release() {
         playback?.close()
         playback = null
+        effectPlayback?.close()
+        effectPlayback = null
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
@@ -346,7 +388,10 @@ private class PreviewView(context: Context) : View(context) {
                 }
             }
         }
-        guides.draw(canvas, x, y, reference, originalColor)
+        effectArtwork?.let {
+            effectImage?.draw(canvas, it, width, height, reference, metrics, effectPlayback?.frozen == true)
+        }
+        if (showGuide) guides.draw(canvas, x, y, reference, originalColor)
         canvas.restoreToCount(save)
     }
 }
