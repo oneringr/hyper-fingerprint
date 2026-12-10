@@ -13,6 +13,14 @@
 
 亮屏锁屏和息屏显示可以分别使用图片、动图或文字。支持实时预览，也可以调节大小、位置、不透明度、描边和发光。
 
+## 界面截图
+
+<p align="center">
+  <img src="assets/screenshots/home.jpg" width="31%" alt="首页">
+  <img src="assets/screenshots/lockscreen.jpg" width="31%" alt="亮屏编辑页">
+  <img src="assets/screenshots/always-on.jpg" width="31%" alt="息屏编辑页">
+</p>
+
 ## 开始使用
 
 需要支持 API 102 的 LSPosed。已在小米 15 Pro（澎湃 OS 4.0.4.0、Android 17）验证。
