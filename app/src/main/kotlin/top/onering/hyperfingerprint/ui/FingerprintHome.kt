@@ -108,9 +108,8 @@ internal fun FingerprintHome(
         title = "重启系统界面？",
         onDismissRequest = { confirmRestart = false },
     ) {
-        Text("重启后会回到锁屏。", color = MiuixTheme.colorScheme.onSurface)
         Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp),
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             TextButton("取消", onClick = { confirmRestart = false }, modifier = Modifier.weight(1f))

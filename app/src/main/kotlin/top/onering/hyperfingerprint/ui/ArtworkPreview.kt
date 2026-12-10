@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,6 +56,7 @@ import top.onering.hyperfingerprint.config.hasContour
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readLockscreenWallpaper
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -108,15 +110,21 @@ internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, con
     val wallpaper by produceState<LockscreenWallpaper?>(null, context, scene, resumed, density.density) {
         if (scene == Scene.LOCKSCREEN && resumed) value = readLockscreenWallpaper(context)
     }
-    val contour = contourPreview(artwork, source, edge, metrics, scene == Scene.ALWAYS_ON, resumed)
-    val guideColor = MiuixTheme.colorScheme.onSurface.toArgb()
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+    val alwaysOn = scene == Scene.ALWAYS_ON
+    val contour = contourPreview(artwork, source, edge, metrics, alwaysOn, resumed)
+    val guideColor = if (alwaysOn) Color.White else MiuixTheme.colorScheme.onSurface
+    val cardColors = if (alwaysOn) {
+        CardDefaults.defaultColors(color = Color.Black, contentColor = guideColor)
+    } else {
+        CardDefaults.defaultColors()
+    }
+    Card(Modifier.fillMaxWidth(), colors = cardColors, insideMargin = PaddingValues(0.dp)) {
         AndroidView(
             factory = { PreviewView(it) },
             modifier = Modifier.fillMaxWidth().height(240.dp),
             onReset = null,
             onRelease = { it.release() },
-            update = { it.update(artwork, loaded, contour, stock, wallpaper, scene == Scene.ALWAYS_ON, guideColor) },
+            update = { it.update(artwork, loaded, contour, stock, wallpaper, alwaysOn, guideColor.toArgb()) },
         )
     }
 }
