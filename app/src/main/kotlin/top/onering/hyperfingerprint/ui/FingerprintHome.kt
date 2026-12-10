@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -39,15 +43,18 @@ import top.onering.hyperfingerprint.config.RootResult
 import top.onering.hyperfingerprint.config.Scene
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Key
 import top.yukonga.miuix.kmp.icon.symbol.PhoneIcon
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -63,6 +70,7 @@ internal fun FingerprintHome(
     onScene: (Scene) -> Unit,
 ) {
     val config = state.config
+    var confirmRestart by rememberSaveable { mutableStateOf(false) }
 
     fun appearance(artwork: Artwork, enabled: Boolean): String = when {
         !state.connected -> "连接后查看"
@@ -85,13 +93,35 @@ internal fun FingerprintHome(
             minWidth = 48.dp,
             minHeight = 48.dp,
             enabled = !checkingRoot,
-            onClick = onRestartSystemUi,
+            onClick = { confirmRestart = true },
         ) {
             val scheme = MiuixTheme.colorScheme
             Icon(
                 painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh),
                 contentDescription = "重启系统界面",
                 tint = if (checkingRoot) scheme.disabledOnSecondaryVariant else scheme.onSurface,
+            )
+        }
+    }
+    OverlayDialog(
+        show = confirmRestart,
+        title = "重启系统界面？",
+        onDismissRequest = { confirmRestart = false },
+    ) {
+        Text("重启后会回到锁屏。", color = MiuixTheme.colorScheme.onSurface)
+        Row(
+            Modifier.fillMaxWidth().padding(top = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TextButton("取消", onClick = { confirmRestart = false }, modifier = Modifier.weight(1f))
+            TextButton(
+                "重启",
+                onClick = {
+                    confirmRestart = false
+                    onRestartSystemUi()
+                },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
             )
         }
     }

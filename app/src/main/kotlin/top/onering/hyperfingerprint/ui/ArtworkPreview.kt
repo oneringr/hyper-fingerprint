@@ -5,18 +5,20 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.View
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,7 @@ import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ArtworkPlayback
 import top.onering.hyperfingerprint.config.ArtworkRaster
 import top.onering.hyperfingerprint.config.ArtworkType
+import top.onering.hyperfingerprint.config.LockscreenWallpaper
 import top.onering.hyperfingerprint.config.NativeFrames
 import top.onering.hyperfingerprint.config.PreparedArtwork
 import top.onering.hyperfingerprint.config.ProfileStore
@@ -50,9 +53,11 @@ import top.onering.hyperfingerprint.config.StockFingerprint
 import top.onering.hyperfingerprint.config.decodeArtworkFrame
 import top.onering.hyperfingerprint.config.hasContour
 import top.onering.hyperfingerprint.config.prepareArtwork
+import top.onering.hyperfingerprint.config.readLockscreenWallpaper
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, connected: Boolean) {
@@ -100,15 +105,18 @@ internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, con
         resumed = true
         onPauseOrDispose { resumed = false }
     }
+    val wallpaper by produceState<LockscreenWallpaper?>(null, context, scene, resumed, density.density) {
+        if (scene == Scene.LOCKSCREEN && resumed) value = readLockscreenWallpaper(context)
+    }
     val contour = contourPreview(artwork, source, edge, metrics, scene == Scene.ALWAYS_ON, resumed)
     val guideColor = MiuixTheme.colorScheme.onSurface.toArgb()
     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
         AndroidView(
             factory = { PreviewView(it) },
-            modifier = Modifier.fillMaxWidth().height(240.dp).padding(12.dp),
+            modifier = Modifier.fillMaxWidth().height(240.dp),
             onReset = null,
             onRelease = { it.release() },
-            update = { it.update(artwork, loaded, contour, stock, scene == Scene.ALWAYS_ON, guideColor) },
+            update = { it.update(artwork, loaded, contour, stock, wallpaper, scene == Scene.ALWAYS_ON, guideColor) },
         )
     }
 }
@@ -194,11 +202,14 @@ private class PreviewView(context: Context) : View(context) {
     private var image: PreparedArtwork? = null
     private var contour: Bitmap? = null
     private var stock: StockFingerprint? = null
+    private var wallpaper: LockscreenWallpaper? = null
     private var once = false
     private var playback: ArtworkPlayback? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val stockPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val contourPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val wallpaperPaint = Paint()
+    private val wallpaperMatrix = Matrix()
     private val stockDestination = RectF()
     private val guides = ArtworkGuides(resources.displayMetrics.density)
     private var originalColor = 0
@@ -208,6 +219,7 @@ private class PreviewView(context: Context) : View(context) {
         prepared: PreparedArtwork?,
         outlined: Bitmap?,
         system: StockFingerprint?,
+        background: LockscreenWallpaper?,
         playOnce: Boolean,
         original: Int,
     ) {
@@ -221,7 +233,18 @@ private class PreviewView(context: Context) : View(context) {
         contour = outlined
         artwork = settings
         stock = system
-        if (originalColor != original) stockPaint.colorFilter = PorterDuffColorFilter(original, PorterDuff.Mode.SRC_IN)
+        if (wallpaper !== background || originalColor != original) {
+            stockPaint.colorFilter = if (background == null) PorterDuffColorFilter(original, PorterDuff.Mode.SRC_IN) else null
+        }
+        if (wallpaper !== background) {
+            wallpaper = background
+            wallpaperPaint.shader = background?.let {
+                BitmapShader(it.bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                    setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+                }
+            }
+            positionWallpaper()
+        }
         originalColor = original
         invalidate()
     }
@@ -245,32 +268,59 @@ private class PreviewView(context: Context) : View(context) {
         playback = null
     }
 
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        positionWallpaper()
+    }
+
+    private fun positionWallpaper() {
+        val background = wallpaper ?: return
+        val bitmap = background.bitmap
+        val scale = maxOf(background.screenWidth.toFloat() / bitmap.width, background.screenHeight.toFloat() / bitmap.height)
+        // Keep the wallpaper pixel behind the sensor under the editor's original-size guide.
+        val left = (width + background.screenWidth - bitmap.width * scale) / 2f - background.sensorX
+        val top = (height + background.screenHeight - bitmap.height * scale) / 2f - background.sensorY
+        wallpaperMatrix.setScale(scale, scale)
+        wallpaperMatrix.postTranslate(left, top)
+        wallpaperPaint.shader?.setLocalMatrix(wallpaperMatrix)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val metrics = resources.displayMetrics
         val density = metrics.density
+        val inset = (12 * density).roundToInt()
         val x = width / 2f
         val y = height / 2f
         val system = stock
         val reference = system?.edge ?: StockFingerprint.FALLBACK_DP * density
         val content = if (artwork.type == ArtworkType.TEXT) text else image
-        val save = canvas.save()
         val outlined = contour
-        if (content != null || outlined != null) {
+        val zoom = if (content != null || outlined != null) {
             val scale = if (artwork.type == ArtworkType.TEXT) Artwork.SCALE_RANGE.last else artwork.scale
             val border = if (artwork.border.enabled) artwork.border.size else 0
             val glow = if (artwork.glow.enabled) artwork.glow.size else 0
             val margin = reference * scale / 200f + (border + glow) * density
-            val zoom = minOf(1f, x / (margin + abs(artwork.offsetX) * density),
-                y / (margin + abs(artwork.offsetY) * density))
-            canvas.scale(zoom, zoom, x, y)
+            minOf(1f, (x - inset) / (margin + abs(artwork.offsetX) * density),
+                (y - inset) / (margin + abs(artwork.offsetY) * density))
+        } else 1f
+        if (zoom <= 0f) return
+        val save = canvas.save()
+        canvas.scale(zoom, zoom, x, y)
+        if (wallpaper != null) {
+            canvas.drawRect(x - x / zoom, y - y / zoom, x + x / zoom, y + y / zoom, wallpaperPaint)
+        }
+        if (content != null || outlined != null) {
             if (outlined != null) {
                 val left = x + artwork.offsetX * density - outlined.width / 2f
                 val top = y + artwork.offsetY * density - outlined.height / 2f
                 stockDestination.set(left, top, left + outlined.width, top + outlined.height)
                 canvas.drawBitmap(outlined, null, stockDestination, contourPaint)
             } else {
-                content?.draw(canvas, artwork, width, height, reference, metrics, playback?.frozen == true)
+                val artworkSave = canvas.save()
+                canvas.translate(inset.toFloat(), inset.toFloat())
+                content?.draw(canvas, artwork, width - 2 * inset, height - 2 * inset, reference, metrics, playback?.frozen == true)
+                canvas.restoreToCount(artworkSave)
             }
         } else if (artwork.type == ArtworkType.SYSTEM) {
             if (system != null) {
