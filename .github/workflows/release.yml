@@ -4,9 +4,15 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, for example v1.0.18
+        required: true
+        type: string
 
 concurrency:
-  group: android-release-${{ github.ref }}
+  group: android-release-${{ inputs.tag || github.ref_name }}
 
 jobs:
   release:
@@ -14,11 +20,14 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -48,8 +57,8 @@ jobs:
         run: |
           output=app/build/outputs/apk/release
           version="$(jq -er '.elements[0].versionName' "$output/output-metadata.json")"
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            printf 'Tag %s does not match APK version %s\n' "$GITHUB_REF_NAME" "$version" >&2
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            printf 'Tag %s does not match APK version %s\n' "$RELEASE_TAG" "$version" >&2
             exit 1
           fi
           apk="$RUNNER_TEMP/HyperFingerprint-$version.apk"
@@ -62,4 +71,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APK_PATH: ${{ steps.apk.outputs.path }}
-        run: gh release create "$GITHUB_REF_NAME" "$APK_PATH" --verify-tag --title "澎湃指纹 $GITHUB_REF_NAME" --notes-from-tag
+        run: gh release create "$RELEASE_TAG" "$APK_PATH" --verify-tag --title "澎湃指纹 $RELEASE_TAG" --notes-from-tag

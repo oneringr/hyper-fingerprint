@@ -37,3 +37,5 @@ git push origin v1.2.3
 ~~~
 
 GitHub Actions 会编译、签名并检查 APK。通过后，使用标签里的说明创建 Release，上传 `HyperFingerprint-<版本>.apk`。标签和 APK 内的版本必须一致。
+
+标签已推送且尚未发布时，也可运行 `gh workflow run release.yml --ref main -f tag=v1.2.3`。构建使用标签指向的源码。
