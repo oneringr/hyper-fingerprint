@@ -1,0 +1,65 @@
+name: Build Android Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+concurrency:
+  group: android-release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK and NDK
+        run: sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;27.3.13750724'
+
+      - name: Build and lint release APK
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
+          SIGNING_PROPERTIES_BASE64: ${{ secrets.ANDROID_SIGNING_PROPERTIES_BASE64 }}
+        run: |
+          : "${SIGNING_KEY_BASE64:?Set ANDROID_SIGNING_KEY_BASE64 in Actions secrets}"
+          : "${SIGNING_PROPERTIES_BASE64:?Set ANDROID_SIGNING_PROPERTIES_BASE64 in Actions secrets}"
+          export HYPER_FINGERPRINT_SIGNING_DIR
+          HYPER_FINGERPRINT_SIGNING_DIR="$(mktemp -d)"
+          trap 'rm -f -- "$HYPER_FINGERPRINT_SIGNING_DIR/sign-key.jks" "$HYPER_FINGERPRINT_SIGNING_DIR/config.txt"; rmdir -- "$HYPER_FINGERPRINT_SIGNING_DIR"' EXIT
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "$HYPER_FINGERPRINT_SIGNING_DIR/sign-key.jks"
+          printf '%s' "$SIGNING_PROPERTIES_BASE64" | base64 --decode > "$HYPER_FINGERPRINT_SIGNING_DIR/config.txt"
+          unset SIGNING_KEY_BASE64 SIGNING_PROPERTIES_BASE64
+          ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+
+      - name: Verify tag and APK
+        id: apk
+        run: |
+          output=app/build/outputs/apk/release
+          version="$(jq -er '.elements[0].versionName' "$output/output-metadata.json")"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            printf 'Tag %s does not match APK version %s\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+          apk="$RUNNER_TEMP/HyperFingerprint-$version.apk"
+          cp "$output/app-release.apk" "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 "$apk"
+          printf 'path=%s\n' "$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
+        run: gh release create "$GITHUB_REF_NAME" "$APK_PATH" --verify-tag --title "澎湃指纹 $GITHUB_REF_NAME" --notes-from-tag

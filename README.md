@@ -26,3 +26,14 @@
 ~~~
 
 签名 APK 位于 `app/build/outputs/apk/release/app-release.apk`。
+
+## 发布
+
+更新 `app/build.gradle.kts` 中的 `versionName` 和 `versionCode`，提交并推送 `main`。为同一提交创建带更新说明的版本标签，标签名为 `v` 加 `versionName`。
+
+~~~powershell
+git tag -a v1.2.3 -m "本版更新说明"
+git push origin v1.2.3
+~~~
+
+GitHub Actions 会编译、签名并检查 APK。通过后，使用标签里的说明创建 Release，上传 `HyperFingerprint-<版本>.apk`。标签和 APK 内的版本必须一致。
