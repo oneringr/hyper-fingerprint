@@ -16,8 +16,10 @@ abstract class BuildTime : ValueSource<String, ValueSourceParameters.None> {
 }
 
 val buildTime = providers.of(BuildTime::class.java) {}
+val localSigningDir = providers.fileContents(rootProject.layout.projectDirectory.file("signing-dir.local"))
+    .asText.map(String::trim).filter(String::isNotEmpty)
 val signingDir = providers.environmentVariable("HYPER_FINGERPRINT_SIGNING_DIR")
-    .orElse("signing").map { file(it) }
+    .orElse(localSigningDir).orElse("signing").map { rootProject.file(it) }
 val signingProperties = Properties().apply {
     val config = signingDir.get().resolve("config.txt")
     if (config.isFile) config.inputStream().use(::load)
