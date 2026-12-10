@@ -9,22 +9,18 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.view.View
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,8 +34,8 @@ import top.onering.hyperfingerprint.config.Scene
 import top.onering.hyperfingerprint.config.StockFingerprint
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 
 @Composable
 internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, connected: Boolean) {
@@ -70,30 +66,15 @@ internal fun ArtworkPreview(draft: Draft, scene: Scene, store: ProfileStore, con
             // A disconnected service or incomplete edit leaves the preview empty.
         }
     }
-    val colors = MiuixTheme.colorScheme
-    val originalSize = stock?.let { with(density) { it.edge.toDp() } } ?: StockFingerprint.FALLBACK_DP.dp
-    val artworkSpace = originalSize * (Artwork.SCALE_RANGE.last / 100f) + (2 * Artwork.OFFSET_RANGE.last).dp
+    val guideColor = MiuixTheme.colorScheme.onSurface.toArgb()
     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-        Box(Modifier.fillMaxWidth().height(maxOf(172.dp, artworkSpace + 40.dp))) {
-            AndroidView(
-                factory = { PreviewView(it) },
-                modifier = Modifier.fillMaxSize().padding(start = 12.dp, top = 28.dp, end = 12.dp, bottom = 10.dp),
-                onReset = null,
-                onRelease = { it.release() },
-                update = {
-                    it.update(
-                        artwork, loaded, stock, scene == Scene.ALWAYS_ON,
-                        colors.onSurface.toArgb(), colors.primary.toArgb(),
-                    )
-                },
-            )
-            Text(
-                "实线 原始大小   虚线 最大尺寸",
-                Modifier.align(Alignment.TopCenter).padding(top = 9.dp),
-                color = colors.onSurfaceVariantSummary,
-                fontSize = 12.sp,
-            )
-        }
+        AndroidView(
+            factory = { PreviewView(it) },
+            modifier = Modifier.fillMaxWidth().height(240.dp).padding(12.dp),
+            onReset = null,
+            onRelease = { it.release() },
+            update = { it.update(artwork, loaded, stock, scene == Scene.ALWAYS_ON, guideColor) },
+        )
     }
 }
 
@@ -109,7 +90,6 @@ private class PreviewView(context: Context) : View(context) {
     private val stockDestination = RectF()
     private val guides = ArtworkGuides(resources.displayMetrics.density)
     private var originalColor = 0
-    private var maximumColor = 0
 
     fun update(
         settings: Artwork,
@@ -117,7 +97,6 @@ private class PreviewView(context: Context) : View(context) {
         system: StockFingerprint?,
         playOnce: Boolean,
         original: Int,
-        maximum: Int,
     ) {
         if (image !== prepared || once != playOnce) {
             release()
@@ -129,7 +108,6 @@ private class PreviewView(context: Context) : View(context) {
         stock = system
         if (originalColor != original) stockPaint.colorFilter = PorterDuffColorFilter(original, PorterDuff.Mode.SRC_IN)
         originalColor = original
-        maximumColor = maximum
         invalidate()
     }
 
@@ -161,7 +139,15 @@ private class PreviewView(context: Context) : View(context) {
         val system = stock
         val reference = system?.edge ?: StockFingerprint.FALLBACK_DP * density
         val content = if (artwork.type == ArtworkType.TEXT) text else image
+        val save = canvas.save()
         if (content != null) {
+            val scale = if (artwork.type == ArtworkType.TEXT) Artwork.SCALE_RANGE.last else artwork.scale
+            val border = if (artwork.border.enabled) artwork.border.size else 0
+            val glow = if (artwork.glow.enabled) artwork.glow.size else 0
+            val margin = reference * scale / 200f + (border + glow) * density
+            val zoom = minOf(1f, x / (margin + abs(artwork.offsetX) * density),
+                y / (margin + abs(artwork.offsetY) * density))
+            canvas.scale(zoom, zoom, x, y)
             content.draw(canvas, artwork, width, height, reference, metrics, playback?.frozen == true)
         } else if (artwork.type == ArtworkType.SYSTEM) {
             if (system != null) {
@@ -179,6 +165,7 @@ private class PreviewView(context: Context) : View(context) {
                 }
             }
         }
-        guides.draw(canvas, width, height, reference, originalColor, maximumColor)
+        guides.draw(canvas, x, y, reference, originalColor)
+        canvas.restoreToCount(save)
     }
 }

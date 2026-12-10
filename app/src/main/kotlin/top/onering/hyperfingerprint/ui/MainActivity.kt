@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +68,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,6 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.Artwork
+import top.onering.hyperfingerprint.config.ArtworkEffect
 import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.FingerprintApplication
 import top.onering.hyperfingerprint.config.FingerprintConfig
@@ -507,10 +510,10 @@ private fun ArtworkControls(
                     modifier = Modifier.fillMaxWidth(),
                     useLabelAsPlaceholder = true,
                 )
-                SizeControl("字号", "${artwork.fontSize} sp", artwork.fontSize, Artwork.FONT_RANGE, enabled) {
+                SizeControl("字号", artwork.fontSize, Artwork.FONT_RANGE, "sp", enabled) {
                     onEdit(artwork.copy(fontSize = it))
                 }
-                TextColorPicker(artwork.color, enabled) { onEdit(artwork.copy(color = it)) }
+                ArtworkColorPicker("文字颜色", artwork.color, enabled) { onEdit(artwork.copy(color = it)) }
             } else {
                 val action = if (draft.staged != null || artwork.asset != null) "更换" else "选择"
                 TextButton(
@@ -520,38 +523,93 @@ private fun ArtworkControls(
                     minHeight = 48.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                SizeControl("图标大小", "${artwork.scale}%", artwork.scale, Artwork.SCALE_RANGE, enabled) {
+                SizeControl("图标大小", artwork.scale, Artwork.SCALE_RANGE, "%", enabled) {
                     onEdit(artwork.copy(scale = it))
                 }
             }
-            SizeControl("左右偏移", offsetLabel(artwork.offsetX, "左", "右"), artwork.offsetX, Artwork.OFFSET_RANGE, enabled) {
+            SizeControl("左右偏移", artwork.offsetX, Artwork.OFFSET_RANGE, "dp", enabled, "左" to "右") {
                 onEdit(artwork.copy(offsetX = it))
             }
-            SizeControl("上下偏移", offsetLabel(artwork.offsetY, "上", "下"), artwork.offsetY, Artwork.OFFSET_RANGE, enabled) {
+            SizeControl("上下偏移", artwork.offsetY, Artwork.OFFSET_RANGE, "dp", enabled, "上" to "下") {
                 onEdit(artwork.copy(offsetY = it))
+            }
+            SizeControl("图标不透明度", artwork.opacity, Artwork.OPACITY_RANGE, "%", enabled) {
+                onEdit(artwork.copy(opacity = it))
+            }
+        }
+    }
+    if (artwork.type != ArtworkType.SYSTEM) {
+        Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+            EffectControls("边框", "粗细", artwork.border, Artwork.BORDER_RANGE, enabled) {
+                onEdit(artwork.copy(border = it))
+            }
+            EffectControls("发光", "范围", artwork.glow, Artwork.GLOW_RANGE, enabled) {
+                onEdit(artwork.copy(glow = it))
             }
         }
     }
 }
 
-private fun offsetLabel(value: Int, negative: String, positive: String): String = when {
-    value < 0 -> "$negative ${-value} dp"
-    value > 0 -> "$positive $value dp"
-    else -> "0 dp"
+@Composable
+private fun EffectControls(
+    title: String,
+    sizeLabel: String,
+    effect: ArtworkEffect,
+    sizeRange: IntRange,
+    enabled: Boolean,
+    onChange: (ArtworkEffect) -> Unit,
+) {
+    SwitchPreference(effect.enabled, { onChange(effect.copy(enabled = it)) }, title = title, enabled = enabled)
+    if (effect.enabled) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SizeControl("$title$sizeLabel", effect.size, sizeRange, "dp", enabled) {
+                onChange(effect.copy(size = it))
+            }
+            ArtworkColorPicker("${title}颜色", effect.color, enabled) { onChange(effect.copy(color = it)) }
+            SizeControl("${title}不透明度", effect.opacity, Artwork.OPACITY_RANGE, "%", enabled) {
+                onChange(effect.withOpacity(it))
+            }
+        }
+    }
 }
 
 @Composable
 private fun SizeControl(
     label: String,
-    valueLabel: String,
     value: Int,
     range: IntRange,
+    unit: String,
     enabled: Boolean,
+    directions: Pair<String, String>? = null,
     onChange: (Int) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    var showEntry by rememberSaveable { mutableStateOf(false) }
+    var input by rememberSaveable { mutableStateOf("") }
+    val suffix = if (unit == "%") "%" else " $unit"
+    val valueLabel = when {
+        directions != null && value < 0 -> "${directions.first} ${-value}$suffix"
+        directions != null && value > 0 -> "${directions.second} $value$suffix"
+        else -> "$value$suffix"
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(label, fontSize = 14.sp)
-        Text(valueLabel, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        TextButton(
+            valueLabel,
+            onClick = {
+                input = value.toString()
+                showEntry = true
+            },
+            modifier = Modifier.semantics { contentDescription = "编辑$label，$valueLabel" },
+            minHeight = 44.dp,
+            enabled = enabled,
+        )
     }
     Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
         Slider(
@@ -562,15 +620,48 @@ private fun SizeControl(
             valueRange = range.first.toFloat()..range.last.toFloat(),
         )
     }
+    if (showEntry) {
+        val entered = input.trim().replace('−', '-').toIntOrNull()
+        OverlayDialog(show = true, title = label, onDismissRequest = { showEntry = false }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val bounds = "${range.first}$suffix 至 ${range.last}$suffix"
+                val hint = directions?.let { "${it.first}为负，${it.second}为正" }
+                Text(listOfNotNull(bounds, hint).joinToString("，"), fontSize = 14.sp)
+                TextField(
+                    value = input,
+                    label = label,
+                    onValueChange = { input = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (range.first < 0) KeyboardType.Text else KeyboardType.Number,
+                    ),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton("取消", onClick = { showEntry = false }, modifier = Modifier.weight(1f))
+                    TextButton(
+                        "确定",
+                        onClick = {
+                            if (entered != null && entered in range) onChange(entered)
+                            showEntry = false
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled && entered != null && entered in range,
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
-private fun TextColorPicker(selected: Int, enabled: Boolean, onColor: (Int) -> Unit) {
+private fun ArtworkColorPicker(title: String, selected: Int, enabled: Boolean, onColor: (Int) -> Unit) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
     var picked by rememberSaveable { mutableStateOf(selected) }
     var hex by rememberSaveable { mutableStateOf(colorHex(selected)) }
     TextButton(
-        text = "文字颜色",
+        text = title,
         onClick = {
             picked = selected
             hex = colorHex(selected)
@@ -582,7 +673,7 @@ private fun TextColorPicker(selected: Int, enabled: Boolean, onColor: (Int) -> U
     )
     OverlayDialog(
         show = showPicker,
-        title = "文字颜色",
+        title = title,
         onDismissRequest = { showPicker = false },
     ) {
         Column(

@@ -34,6 +34,8 @@ class PreparedArtwork(
         val size: Float,
         val limit: Float,
         val baselineOffset: Float,
+        val width: Float,
+        val height: Float,
     )
 
     val animation = (drawable as? AnimatedImageDrawable)?.let { ArtworkPlayback.Animation(it) }
@@ -43,6 +45,7 @@ class PreparedArtwork(
     }
     private val drawBounds = Rect()
     private val bitmapBounds = RectF()
+    private val effects by lazy(LazyThreadSafetyMode.NONE) { ArtworkEffects() }
     private var textLayout: TextLayout? = null
 
     fun draw(
@@ -56,8 +59,12 @@ class PreparedArtwork(
     ) {
         val centerX = width / 2f + settings.offsetX * metrics.density
         val centerY = height / 2f + settings.offsetY * metrics.density
+        val alpha = settings.opacity.toAlpha()
+        val showEffects = settings.border.enabled || settings.glow.enabled
         if (settings.type == ArtworkType.TEXT) {
+            if (settings.text.isBlank()) return
             paint.color = settings.color
+            paint.alpha = (paint.alpha * alpha + 127) / 255
             val size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, settings.fontSize.toFloat(), metrics)
             val limit = min(referenceSize * Artwork.SCALE_RANGE.last / 100f, width.toFloat())
             val cached = textLayout
@@ -68,10 +75,18 @@ class PreparedArtwork(
                 val measured = paint.measureText(settings.text)
                 if (measured > limit) paint.textSize *= limit / measured
                 val fontMetrics = paint.fontMetrics
-                TextLayout(settings.text, size, limit, -(fontMetrics.ascent + fontMetrics.descent) / 2f)
+                TextLayout(
+                    settings.text, size, limit, -(fontMetrics.ascent + fontMetrics.descent) / 2f,
+                    minOf(measured, limit), fontMetrics.descent - fontMetrics.ascent,
+                )
                     .also { textLayout = it }
             }
-            canvas.drawText(settings.text, centerX, centerY + layout.baselineOffset, paint)
+            if (showEffects) {
+                bitmapBounds.set(centerX - layout.width / 2, centerY - layout.height / 2,
+                    centerX + layout.width / 2, centerY + layout.height / 2)
+                effects.draw(canvas, bitmapBounds, settings, metrics.density)
+            }
+            if (alpha != 0) canvas.drawText(settings.text, centerX, centerY + layout.baselineOffset, paint)
             return
         }
 
@@ -83,9 +98,12 @@ class PreparedArtwork(
         )
         val halfWidth = image.intrinsicWidth * factor / 2
         val halfHeight = image.intrinsicHeight * factor / 2
+        bitmapBounds.set(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight)
+        if (showEffects) effects.draw(canvas, bitmapBounds, settings, metrics.density)
+        if (alpha == 0) return
         if (freeze && firstFrame != null) {
-            bitmapBounds.set(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight)
             paint.color = Color.WHITE
+            paint.alpha = alpha
             canvas.drawBitmap(firstFrame, null, bitmapBounds, paint)
         } else {
             drawBounds.set(
@@ -94,6 +112,7 @@ class PreparedArtwork(
                 (centerX + halfWidth).roundToInt(),
                 (centerY + halfHeight).roundToInt(),
             )
+            if (image.alpha != alpha) image.alpha = alpha
             if (image.bounds != drawBounds) image.bounds = drawBounds
             image.draw(canvas)
         }
