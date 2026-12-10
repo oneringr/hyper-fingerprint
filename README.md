@@ -1,8 +1,13 @@
-<img src="assets/logo.svg" width="96" height="96" alt="澎湃指纹标志">
+<p align="center">
+  <img src="assets/logo.svg" width="96" height="96" alt="澎湃指纹标志">
+</p>
 
-# 澎湃指纹
+<h1 align="center">澎湃指纹</h1>
 
-为小米澎湃系统更换屏下指纹图标的 LSPosed 模块。
+<p align="center">
+  <strong>直触澎湃</strong><br>
+  为小米澎湃系统更换屏下指纹图标的 LSPosed 模块。
+</p>
 
 ## 关于项目
 
