@@ -100,7 +100,6 @@ import top.yukonga.miuix.kmp.basic.ColorPalette
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -620,23 +619,17 @@ private fun SizeControl(
         endActions = {
             Text(
                 valueLabel,
-                style = MiuixTheme.textStyles.main,
+                fontSize = MiuixTheme.textStyles.body2.fontSize,
                 color = MiuixTheme.colorScheme.onSurfaceVariantActions,
             )
         },
         bottomAction = {
-            val keyPoints = remember(range) {
-                listOf(range.first.toFloat(), ((range.first + range.last) / 2).toFloat(), range.last.toFloat())
-            }
-            Slider(
-                value = value.toFloat(),
-                onValueChange = { onChange(it.roundToInt()) },
+            ArtworkSlider(
+                value = value,
+                range = range,
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
                 enabled = enabled,
-                valueRange = range.first.toFloat()..range.last.toFloat(),
-                showKeyPoints = true,
-                keyPoints = keyPoints,
-                magnetThreshold = 0f,
+                onChange = onChange,
             )
         },
         onClick = {
