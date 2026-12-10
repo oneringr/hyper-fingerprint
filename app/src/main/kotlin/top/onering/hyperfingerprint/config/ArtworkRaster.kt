@@ -1,0 +1,175 @@
+package top.onering.hyperfingerprint.config
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.util.DisplayMetrics
+import android.util.TypedValue
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+internal val Artwork.hasContour: Boolean
+    get() = (border.enabled && border.color ushr 24 != 0) || (glow.enabled && glow.color ushr 24 != 0)
+
+/** Reuses pixel and distance buffers across all frames of a single render size. */
+internal class ArtworkRaster(
+    artwork: Artwork,
+    source: Bitmap?,
+    reference: Float,
+    metrics: DisplayMetrics,
+) : AutoCloseable {
+    private val density = metrics.density
+    private val border = if (artwork.border.enabled && artwork.border.color ushr 24 != 0)
+        artwork.border.size * density else 0f
+    private val glow = if (artwork.glow.enabled && artwork.glow.color ushr 24 != 0)
+        artwork.glow.size * density else 0f
+    private val padding = if (artwork.hasContour) ceil(border + glow).toInt() + 2 else 0
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val imageBounds: Rect
+    private val sourceBitmap: Bitmap
+    private val sourceCanvas: Canvas
+    private val result: Bitmap
+    private val resultCanvas: Canvas
+    private val pixels: IntArray
+    private val distances: ContourDistance?
+
+    init {
+        val width: Int
+        val height: Int
+        if (source != null) {
+            val scale = reference * artwork.scale / (100f * maxOf(source.width, source.height))
+            width = (source.width * scale).roundToInt().coerceAtLeast(1)
+            height = (source.height * scale).roundToInt().coerceAtLeast(1)
+        } else {
+            paint.textAlign = Paint.Align.CENTER
+            paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, artwork.fontSize.toFloat(), metrics)
+            val measured = paint.measureText(artwork.text)
+            val limit = reference * Artwork.SCALE_RANGE.last / 100f
+            if (measured > limit) paint.textSize *= limit / measured
+            val glyphBounds = Rect()
+            paint.getTextBounds(artwork.text, 0, artwork.text.length, glyphBounds)
+            val halfWidth = maxOf(paint.measureText(artwork.text) / 2f - glyphBounds.left,
+                glyphBounds.right - paint.measureText(artwork.text) / 2f)
+            val font = paint.fontMetrics
+            width = ceil(halfWidth * 2).toInt().coerceAtLeast(1) + 2
+            height = ceil(font.descent - font.ascent).toInt().coerceAtLeast(1) + 2
+        }
+        imageBounds = Rect(padding, padding, width + padding, height + padding)
+        sourceBitmap = Bitmap.createBitmap(width + 2 * padding, height + 2 * padding, Bitmap.Config.ARGB_8888)
+        sourceCanvas = Canvas(sourceBitmap)
+        result = Bitmap.createBitmap(sourceBitmap.width, sourceBitmap.height, Bitmap.Config.ARGB_8888)
+        resultCanvas = Canvas(result)
+        pixels = IntArray(result.width * result.height)
+        distances = if (artwork.hasContour) ContourDistance(result.width, result.height) else null
+    }
+
+    fun render(frame: Bitmap?, artwork: Artwork): Bitmap {
+        sourceBitmap.eraseColor(Color.TRANSPARENT)
+        if (frame != null) {
+            paint.alpha = 255
+            sourceCanvas.drawBitmap(frame, null, imageBounds, paint)
+        } else {
+            paint.color = artwork.color or 0xFF000000.toInt()
+            val font = paint.fontMetrics
+            sourceCanvas.drawText(artwork.text, result.width / 2f,
+                (result.height - font.ascent - font.descent) / 2f, paint)
+        }
+
+        val field = distances
+        if (field != null && hasTransparentBackground()) {
+            field.measure(pixels)
+            for (i in pixels.indices) {
+                val distance = sqrt(field.squared[i]) - 0.5f
+                val coverage = 1f - (pixels[i] ushr 24) / 255f
+                val stroke = ((border + 0.5f - distance).coerceIn(0f, 1f) * coverage *
+                    (artwork.border.color ushr 24)).roundToInt()
+                val fade = if (glow == 0f) 0f else
+                    (1f - (distance - border).coerceAtLeast(0f) / glow).coerceIn(0f, 1f)
+                val light = (fade * fade * coverage * (artwork.glow.color ushr 24)).roundToInt()
+                pixels[i] = overlay(artwork.border.color, if (border == 0f) 0 else stroke, artwork.glow.color, light)
+            }
+            result.setPixels(pixels, 0, result.width, 0, 0, result.width, result.height)
+        } else {
+            result.eraseColor(Color.TRANSPARENT)
+        }
+        val baseAlpha = if (frame == null) artwork.color ushr 24 else 255
+        paint.alpha = (baseAlpha * artwork.opacity.toAlpha() + 127) / 255
+        resultCanvas.drawBitmap(sourceBitmap, 0f, 0f, paint)
+        return result
+    }
+
+    private fun hasTransparentBackground(): Boolean {
+        sourceBitmap.getPixels(pixels, 0, result.width, 0, 0, result.width, result.height)
+        // Padded transparency alone would put a rectangle around an opaque photograph.
+        for (y in imageBounds.top until imageBounds.bottom) {
+            for (x in imageBounds.left until imageBounds.right) {
+                if (pixels[y * result.width + x] ushr 24 < ContourDistance.ALPHA_THRESHOLD) return true
+            }
+        }
+        return false
+    }
+
+    override fun close() {
+        sourceBitmap.recycle()
+        result.recycle()
+    }
+
+    private fun overlay(front: Int, frontAlpha: Int, back: Int, backAlpha: Int): Int {
+        if (frontAlpha == 0) return (back and 0xFFFFFF) or (backAlpha shl 24)
+        val behind = (backAlpha * (255 - frontAlpha) + 127) / 255
+        val alpha = frontAlpha + behind
+        val red = (((front ushr 16 and 255) * frontAlpha + (back ushr 16 and 255) * behind) / alpha)
+        val green = (((front ushr 8 and 255) * frontAlpha + (back ushr 8 and 255) * behind) / alpha)
+        val blue = (((front and 255) * frontAlpha + (back and 255) * behind) / alpha)
+        return Color.argb(alpha, red, green, blue)
+    }
+}
+
+/** Squared Euclidean distance transform, one linear pass per axis. */
+private class ContourDistance(private val width: Int, private val height: Int) {
+    val squared = FloatArray(width * height)
+    private val scratch = FloatArray(squared.size)
+    private val sites = IntArray(maxOf(width, height))
+    private val boundaries = FloatArray(sites.size + 1)
+
+    fun measure(pixels: IntArray) {
+        for (i in pixels.indices) squared[i] = if (pixels[i] ushr 24 >= ALPHA_THRESHOLD) 0f else 1e12f
+        for (y in 0 until height) transform(squared, scratch, y * width, 1, width)
+        for (x in 0 until width) transform(scratch, squared, x, width, height)
+    }
+
+    private fun transform(input: FloatArray, output: FloatArray, start: Int, step: Int, length: Int) {
+        var end = 0
+        sites[0] = 0
+        boundaries[0] = Float.NEGATIVE_INFINITY
+        boundaries[1] = Float.POSITIVE_INFINITY
+        for (i in 1 until length) {
+            val value = input[start + i * step]
+            var intersection: Float
+            while (true) {
+                val site = sites[end]
+                intersection = ((value - input[start + site * step]) / (i - site) + i + site) / 2
+                if (intersection > boundaries[end]) break
+                end--
+            }
+            sites[++end] = i
+            boundaries[end] = intersection
+            boundaries[end + 1] = Float.POSITIVE_INFINITY
+        }
+        end = 0
+        for (i in 0 until length) {
+            while (boundaries[end + 1] < i) end++
+            val distance = i - sites[end]
+            output[start + i * step] = input[start + sites[end] * step] + distance * distance
+        }
+    }
+
+    companion object {
+        const val ALPHA_THRESHOLD = 16
+    }
+}

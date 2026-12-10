@@ -79,6 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.Artwork
+import top.onering.hyperfingerprint.config.ArtworkCacheTooLarge
 import top.onering.hyperfingerprint.config.ArtworkEffect
 import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.FingerprintApplication
@@ -247,6 +248,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
                 action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (tooLarge: ArtworkCacheTooLarge) {
+                notice(checkNotNull(tooLarge.message))
             } catch (_: Exception) {
                 notice(error)
             } finally {
@@ -258,7 +261,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
     fun applyDraft(scene: Scene) {
         if (page.scene != scene || !state.connected) return
         val draft = drafts[scene]?.takeIf { it.isReady && it.differsFrom(state.config.artwork(scene)) } ?: return
-        submit("保存失败，请检查 LSPosed 连接") {
+        submit("应用失败，请检查素材和 LSPosed 连接") {
+            if (draft.artwork.type != ArtworkType.SYSTEM) notice("正在后台生成图标缓存")
             store.save(scene, draft.artwork, draft.staged)
             drafts.remove(scene)
             notice("已应用到${scene.title}")

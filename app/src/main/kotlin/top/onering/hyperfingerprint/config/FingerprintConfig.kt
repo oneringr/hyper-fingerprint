@@ -22,17 +22,33 @@ data class ArtworkEffect(val enabled: Boolean, val size: Int, val color: Int) {
 
 internal fun Int.toAlpha() = (this * 255 + 50) / 100
 
+data class ArtworkCache(val name: String, val density: Int) {
+    internal fun encode() = JSONObject().put("name", name).put("density", density)
+
+    companion object {
+        internal val NAME = Regex("render_[a-f0-9-]{36}")
+
+        internal fun read(json: JSONObject?): ArtworkCache? {
+            val name = json?.optString("name")?.takeIf(NAME::matches) ?: return null
+            val density = json.optInt("density").takeIf { it > 0 } ?: return null
+            return ArtworkCache(name, density)
+        }
+    }
+}
+
 data class PromptPreview(
     val id: String,
     val artwork: Artwork,
     val scene: Scene,
     val temporaryAsset: String?,
+    val temporaryCache: String?,
 ) {
     fun encode(): String = JSONObject()
         .put("id", id)
         .put("artwork", artwork.encode())
         .put("scene", scene.name)
         .put("temporaryAsset", temporaryAsset ?: "")
+        .put("temporaryCache", temporaryCache ?: "")
         .toString()
 
     companion object {
@@ -46,6 +62,7 @@ data class PromptPreview(
                 artwork = Artwork.read(json.getJSONObject("artwork")),
                 scene = Scene.valueOf(json.getString("scene")),
                 temporaryAsset = json.optString("temporaryAsset").takeIf(Artwork.ASSET_NAME::matches),
+                temporaryCache = json.optString("temporaryCache").takeIf(ArtworkCache.NAME::matches),
             )
         }
     }
@@ -63,6 +80,7 @@ data class Artwork(
     val opacity: Int = 100,
     val border: ArtworkEffect = DEFAULT_BORDER,
     val glow: ArtworkEffect = DEFAULT_GLOW,
+    val cache: ArtworkCache? = null,
 ) {
     val isReady: Boolean
         get() = when (type) {
@@ -83,6 +101,7 @@ data class Artwork(
         .put("opacity", opacity)
         .put("border", border.encode())
         .put("glow", glow.encode())
+        .put("cache", cache?.encode())
 
     companion object {
         const val MAX_TEXT = 32
@@ -111,6 +130,7 @@ data class Artwork(
                 opacity = json.optInt("opacity", 100).coerceIn(OPACITY_RANGE),
                 border = DEFAULT_BORDER.read(json.optJSONObject("border"), BORDER_RANGE),
                 glow = DEFAULT_GLOW.read(json.optJSONObject("glow"), GLOW_RANGE),
+                cache = ArtworkCache.read(json.optJSONObject("cache")),
             )
         }
     }
@@ -133,7 +153,7 @@ data class FingerprintConfig(
         Scene.ALWAYS_ON -> copy(alwaysOn = artwork)
     }
 
-    fun assets(): Set<String> = setOfNotNull(lockscreen.asset, alwaysOn.asset)
+    fun assets(): Set<String> = setOfNotNull(lockscreen.asset, alwaysOn.asset, lockscreen.cache?.name, alwaysOn.cache?.name)
 
     fun encode(): String = JSONObject()
         .put("lockscreen", lockscreen.encode())

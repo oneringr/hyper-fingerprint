@@ -18,7 +18,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val MAX_ASSET_BYTES = 16 * 1024 * 1024
-private const val MAX_DECODED_EDGE = 640
+internal const val MAX_DECODED_EDGE = 640
 
 fun InputStream.readArtworkBytes(): ByteArray =
     readNBytes(MAX_ASSET_BYTES + 1).also {
@@ -28,14 +28,16 @@ fun InputStream.readArtworkBytes(): ByteArray =
 class PreparedArtwork(
     private val drawable: Drawable? = null,
     private val firstFrame: Bitmap? = null,
+    private val cacheDensity: Int? = null,
 ) {
+    val isCached get() = cacheDensity != null
+
     private data class TextLayout(
         val text: String,
         val size: Float,
         val limit: Float,
+        val displaySize: Float,
         val baselineOffset: Float,
-        val width: Float,
-        val height: Float,
     )
 
     val animation = (drawable as? AnimatedImageDrawable)?.let { ArtworkPlayback.Animation(it) }
@@ -45,7 +47,6 @@ class PreparedArtwork(
     }
     private val drawBounds = Rect()
     private val bitmapBounds = RectF()
-    private val effects by lazy(LazyThreadSafetyMode.NONE) { ArtworkEffects() }
     private var textLayout: TextLayout? = null
 
     fun draw(
@@ -59,8 +60,13 @@ class PreparedArtwork(
     ) {
         val centerX = width / 2f + settings.offsetX * metrics.density
         val centerY = height / 2f + settings.offsetY * metrics.density
+        if (cacheDensity != null) {
+            val image = checkNotNull(drawable)
+            val factor = metrics.densityDpi.toFloat() / cacheDensity
+            drawImage(canvas, image, centerX, centerY, factor, 255, freeze)
+            return
+        }
         val alpha = settings.opacity.toAlpha()
-        val showEffects = settings.border.enabled || settings.glow.enabled
         if (settings.type == ArtworkType.TEXT) {
             if (settings.text.isBlank()) return
             paint.color = settings.color
@@ -76,16 +82,11 @@ class PreparedArtwork(
                 if (measured > limit) paint.textSize *= limit / measured
                 val fontMetrics = paint.fontMetrics
                 TextLayout(
-                    settings.text, size, limit, -(fontMetrics.ascent + fontMetrics.descent) / 2f,
-                    minOf(measured, limit), fontMetrics.descent - fontMetrics.ascent,
+                    settings.text, size, limit, paint.textSize, -(fontMetrics.ascent + fontMetrics.descent) / 2f,
                 )
                     .also { textLayout = it }
             }
-            if (showEffects) {
-                bitmapBounds.set(centerX - layout.width / 2, centerY - layout.height / 2,
-                    centerX + layout.width / 2, centerY + layout.height / 2)
-                effects.draw(canvas, bitmapBounds, settings, metrics.density)
-            }
+            paint.textSize = layout.displaySize
             if (alpha != 0) canvas.drawText(settings.text, centerX, centerY + layout.baselineOffset, paint)
             return
         }
@@ -96,11 +97,14 @@ class PreparedArtwork(
             min(edge, width.toFloat()) / image.intrinsicWidth,
             min(edge, height.toFloat()) / image.intrinsicHeight,
         )
+        drawImage(canvas, image, centerX, centerY, factor, alpha, freeze)
+    }
+
+    private fun drawImage(canvas: Canvas, image: Drawable, centerX: Float, centerY: Float, factor: Float, alpha: Int, freeze: Boolean) {
+        if (alpha == 0) return
         val halfWidth = image.intrinsicWidth * factor / 2
         val halfHeight = image.intrinsicHeight * factor / 2
         bitmapBounds.set(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight)
-        if (showEffects) effects.draw(canvas, bitmapBounds, settings, metrics.density)
-        if (alpha == 0) return
         if (freeze && firstFrame != null) {
             paint.color = Color.WHITE
             paint.alpha = alpha
@@ -118,6 +122,21 @@ class PreparedArtwork(
         }
     }
 }
+
+internal fun prepareCachedArtwork(buffer: ByteBuffer, cache: ArtworkCache): PreparedArtwork {
+    val source = ImageDecoder.createSource(buffer)
+    val drawable = ImageDecoder.decodeDrawable(source)
+    val first = if (drawable is AnimatedImageDrawable) ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    } else null
+    return PreparedArtwork(drawable, first, cache.density)
+}
+
+internal fun decodeArtworkFrame(bytes: ByteArray): Bitmap =
+    ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        resize(decoder, info)
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    }
 
 internal fun Artwork.usesSameMedia(other: Artwork): Boolean =
     asset != null && asset == other.asset && type == other.type &&

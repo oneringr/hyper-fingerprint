@@ -15,16 +15,19 @@ import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.lang.ref.WeakReference
+import java.nio.channels.FileChannel
 import java.util.concurrent.Executors
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ArtworkPlayback
 import top.onering.hyperfingerprint.config.FingerprintConfig
+import top.onering.hyperfingerprint.config.MAX_RENDER_BYTES
 import top.onering.hyperfingerprint.config.PreparedArtwork
 import top.onering.hyperfingerprint.config.PromptPreview
 import top.onering.hyperfingerprint.config.Scene
 import top.onering.hyperfingerprint.config.StockFingerprint
 import top.onering.hyperfingerprint.config.canDrawArtwork
 import top.onering.hyperfingerprint.config.prepareArtwork
+import top.onering.hyperfingerprint.config.prepareCachedArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
 import top.onering.hyperfingerprint.config.usesSameMedia
 import kotlin.math.roundToInt
@@ -245,7 +248,8 @@ class FingerprintModule : XposedModule() {
             ArtworkPlayback(view, it, once).apply { start() }
         }
         val surface = if (preview == null) target.name else "PREVIEW"
-        log(Log.INFO, TAG, "Rendered ${rendered.settings.type} in $surface")
+        val source = if (rendered.artwork.isCached) " from cache" else ""
+        log(Log.INFO, TAG, "Rendered ${rendered.settings.type} in $surface$source")
         return Presentation(view, target, rendered.artwork, preview, playback, reference, pressed)
             .also { present = it }
     }
@@ -308,9 +312,24 @@ class FingerprintModule : XposedModule() {
     }
 
     private fun prepare(artwork: Artwork, previous: Rendered?): Rendered? {
+        val cache = artwork.cache
         if (previous != null) {
             if (previous.settings == artwork) return previous
-            if (artwork.usesSameMedia(previous.settings)) return Rendered(artwork, previous.artwork)
+            val reused = if (cache != null) cache == previous.settings.cache && previous.artwork.isCached
+                else !previous.artwork.isCached && artwork.usesSameMedia(previous.settings)
+            if (reused) return Rendered(artwork, previous.artwork)
+        }
+        if (cache != null) {
+            try {
+                val buffer = ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(cache.name)).use { input ->
+                    val size = input.channel.size()
+                    require(size in 1..MAX_RENDER_BYTES)
+                    input.channel.map(FileChannel.MapMode.READ_ONLY, 0, size)
+                }
+                return Rendered(artwork, prepareCachedArtwork(buffer, cache))
+            } catch (failure: Exception) {
+                log(Log.WARN, TAG, "Unable to load cached artwork", failure)
+            }
         }
         try {
             val bytes = artwork.asset?.let { asset ->

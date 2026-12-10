@@ -25,6 +25,12 @@ val signingProperties = Properties().apply {
 
 android {
     namespace = "top.onering.hyperfingerprint"
+    ndkVersion = "27.3.13750724"
+    externalNativeBuild {
+        ndkBuild {
+            path = file("src/main/jni/Android.mk")
+        }
+    }
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
@@ -33,8 +39,8 @@ android {
         applicationId = "top.onering.hyperfingerprint"
         minSdk = 34
         targetSdk = 37
-        versionCode = 14
-        versionName = "1.0.13"
+        versionCode = 15
+        versionName = "1.0.14"
         buildConfigField("String", "BUILD_TIME", "\"${buildTime.get()}\"")
     }
 
