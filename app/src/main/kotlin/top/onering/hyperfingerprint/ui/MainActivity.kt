@@ -20,7 +20,6 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,7 +32,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -42,6 +40,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,13 +54,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
@@ -68,6 +71,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -101,16 +105,22 @@ import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassDialogButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -394,6 +404,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, Scene) 
                     val contentEdit: (Artwork) -> Unit = { drafts[scene] = draft.copy(artwork = it) }
                     ArtworkControls(
                         draft,
+                        backdrop = backdrop,
                         enabled = active && !busy,
                         onType = { type ->
                             if (type != draft.artwork.type) {
@@ -484,6 +495,7 @@ private fun FingerprintPageLayout(
 @Composable
 private fun ArtworkControls(
     draft: Draft,
+    backdrop: LayerBackdrop,
     enabled: Boolean,
     onType: (ArtworkType) -> Unit,
     onEdit: (Artwork) -> Unit,
@@ -514,7 +526,7 @@ private fun ArtworkControls(
                     modifier = Modifier.fillMaxWidth(),
                     useLabelAsPlaceholder = true,
                 )
-                SizeControl("字号", artwork.fontSize, Artwork.FONT_RANGE, "sp", enabled) {
+                SizeControl("字号", artwork.fontSize, Artwork.FONT_RANGE, "sp", enabled, backdrop) {
                     onEdit(artwork.copy(fontSize = it))
                 }
                 ArtworkColorPicker("文字颜色", artwork.color, enabled) { onEdit(artwork.copy(color = it)) }
@@ -527,27 +539,27 @@ private fun ArtworkControls(
                     minHeight = 48.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                SizeControl("图标大小", artwork.scale, Artwork.SCALE_RANGE, "%", enabled) {
+                SizeControl("图标大小", artwork.scale, Artwork.SCALE_RANGE, "%", enabled, backdrop) {
                     onEdit(artwork.copy(scale = it))
                 }
             }
-            SizeControl("左右偏移", artwork.offsetX, Artwork.OFFSET_RANGE, "dp", enabled, "左" to "右") {
+            SizeControl("左右偏移", artwork.offsetX, Artwork.OFFSET_RANGE, "dp", enabled, backdrop, "左" to "右") {
                 onEdit(artwork.copy(offsetX = it))
             }
-            SizeControl("上下偏移", artwork.offsetY, Artwork.OFFSET_RANGE, "dp", enabled, "上" to "下") {
+            SizeControl("上下偏移", artwork.offsetY, Artwork.OFFSET_RANGE, "dp", enabled, backdrop, "上" to "下") {
                 onEdit(artwork.copy(offsetY = it))
             }
-            SizeControl("图标不透明度", artwork.opacity, Artwork.OPACITY_RANGE, "%", enabled) {
+            SizeControl("图标不透明度", artwork.opacity, Artwork.OPACITY_RANGE, "%", enabled, backdrop) {
                 onEdit(artwork.copy(opacity = it))
             }
         }
     }
     if (artwork.type != ArtworkType.SYSTEM) {
         Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-            EffectControls("边框", "粗细", artwork.border, Artwork.BORDER_RANGE, enabled) {
+            EffectControls("边框", "粗细", artwork.border, Artwork.BORDER_RANGE, enabled, backdrop) {
                 onEdit(artwork.copy(border = it))
             }
-            EffectControls("发光", "范围", artwork.glow, Artwork.GLOW_RANGE, enabled) {
+            EffectControls("发光", "范围", artwork.glow, Artwork.GLOW_RANGE, enabled, backdrop) {
                 onEdit(artwork.copy(glow = it))
             }
         }
@@ -561,6 +573,7 @@ private fun EffectControls(
     effect: ArtworkEffect,
     sizeRange: IntRange,
     enabled: Boolean,
+    backdrop: LayerBackdrop,
     onChange: (ArtworkEffect) -> Unit,
 ) {
     SwitchPreference(effect.enabled, { onChange(effect.copy(enabled = it)) }, title = title, enabled = enabled)
@@ -569,11 +582,11 @@ private fun EffectControls(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SizeControl("$title$sizeLabel", effect.size, sizeRange, "dp", enabled) {
+            SizeControl("$title$sizeLabel", effect.size, sizeRange, "dp", enabled, backdrop) {
                 onChange(effect.copy(size = it))
             }
             ArtworkColorPicker("${title}颜色", effect.color, enabled) { onChange(effect.copy(color = it)) }
-            SizeControl("${title}不透明度", effect.opacity, Artwork.OPACITY_RANGE, "%", enabled) {
+            SizeControl("${title}不透明度", effect.opacity, Artwork.OPACITY_RANGE, "%", enabled, backdrop) {
                 onChange(effect.withOpacity(it))
             }
         }
@@ -587,73 +600,105 @@ private fun SizeControl(
     range: IntRange,
     unit: String,
     enabled: Boolean,
+    backdrop: LayerBackdrop,
     directions: Pair<String, String>? = null,
     onChange: (Int) -> Unit,
 ) {
     var showEntry by rememberSaveable { mutableStateOf(false) }
-    var input by rememberSaveable { mutableStateOf("") }
+    val input = rememberTextFieldState()
     val suffix = if (unit == "%") "%" else " $unit"
     val valueLabel = when {
         directions != null && value < 0 -> "${directions.first} ${-value}$suffix"
         directions != null && value > 0 -> "${directions.second} $value$suffix"
         else -> "$value$suffix"
     }
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    ArrowPreference(
+        title = label,
+        enabled = enabled,
+        holdDownState = showEntry,
+        insideMargin = PaddingValues(vertical = 8.dp),
+        endActions = {
+            Text(
+                valueLabel,
+                style = MiuixTheme.textStyles.main,
+                color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+            )
+        },
+        bottomAction = {
+            val keyPoints = remember(range) {
+                listOf(range.first.toFloat(), ((range.first + range.last) / 2).toFloat(), range.last.toFloat())
+            }
+            Slider(
+                value = value.toFloat(),
+                onValueChange = { onChange(it.roundToInt()) },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                enabled = enabled,
+                valueRange = range.first.toFloat()..range.last.toFloat(),
+                showKeyPoints = true,
+                keyPoints = keyPoints,
+                magnetThreshold = 0f,
+            )
+        },
+        onClick = {
+            input.setTextAndSelectAll(value.toString())
+            showEntry = true
+        },
+    )
+    val bounds = "${range.first}$suffix 至 ${range.last}$suffix"
+    val hint = directions?.let { "，${it.first}为负，${it.second}为正" }.orEmpty()
+    GlassDialog(
+        show = showEntry,
+        backdrop = backdrop,
+        title = label,
+        summary = bounds + hint,
+        onDismissRequest = { showEntry = false },
     ) {
-        Text(label, fontSize = 14.sp)
-        TextButton(
-            valueLabel,
-            onClick = {
-                input = value.toString()
-                showEntry = true
-            },
-            modifier = Modifier.semantics { contentDescription = "编辑$label，$valueLabel" },
-            minHeight = 44.dp,
+        val entered = input.text.toString().trim().replace('−', '-').toIntOrNull()?.takeIf { it in range }
+        val focus = remember { FocusRequester() }
+        val keyboard = LocalSoftwareKeyboardController.current
+        fun confirm() {
+            if (enabled && entered != null) {
+                onChange(entered)
+                keyboard?.hide()
+                showEntry = false
+            }
+        }
+        LaunchedEffect(showEntry) {
+            if (showEntry) {
+                focus.requestFocus()
+                keyboard?.show()
+            }
+        }
+        GlassTextField(
+            state = input,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                .semantics { contentDescription = label },
             enabled = enabled,
-        )
-    }
-    Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
-        Slider(
-            value = value.toFloat(),
-            onValueChange = { onChange(it.roundToInt()) },
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-            enabled = enabled,
-            valueRange = range.first.toFloat()..range.last.toFloat(),
-        )
-    }
-    if (showEntry) {
-        val entered = input.trim().replace('−', '-').toIntOrNull()
-        OverlayDialog(show = true, title = label, onDismissRequest = { showEntry = false }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val bounds = "${range.first}$suffix 至 ${range.last}$suffix"
-                val hint = directions?.let { "${it.first}为负，${it.second}为正" }
-                Text(listOfNotNull(bounds, hint).joinToString("，"), fontSize = 14.sp)
-                TextField(
-                    value = input,
-                    label = label,
-                    onValueChange = { input = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (range.first < 0) KeyboardType.Text else KeyboardType.Number,
-                    ),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (range.first < 0) KeyboardType.Text else KeyboardType.Number,
+                imeAction = ImeAction.Done,
+            ),
+            onKeyboardAction = { confirm() },
+            trailingIcon = {
+                Text(
+                    unit,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantActions,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton("取消", onClick = { showEntry = false }, modifier = Modifier.weight(1f))
-                    TextButton(
-                        "确定",
-                        onClick = {
-                            if (entered != null && entered in range) onChange(entered)
-                            showEntry = false
-                        },
-                        modifier = Modifier.weight(1f),
-                        enabled = enabled && entered != null && entered in range,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                    )
-                }
+            },
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassDialogButton(onClick = { showEntry = false }, modifier = Modifier.weight(1f)) {
+                Text("取消", style = MiuixTheme.textStyles.button)
+            }
+            GlassDialogButton(
+                onClick = ::confirm,
+                modifier = Modifier.weight(1f),
+                enabled = enabled && entered != null,
+                role = GlassDialogButtonRole.Primary,
+            ) {
+                Text("确定", style = MiuixTheme.textStyles.button)
             }
         }
     }
