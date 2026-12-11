@@ -107,8 +107,6 @@ import top.onering.hyperfingerprint.config.readArtworkMediaType
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ColorPalette
-import top.yukonga.miuix.kmp.basic.DropdownEntry
-import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -483,16 +481,15 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     )
                 }
             } else if (visiblePage == Page.SETTINGS) {
-                FingerprintPageLayout(visiblePage, bottomClearance) {
-                    FingerprintSettings(
-                        config,
-                        safeMode = state.safeMode,
-                        connected = state.connected,
-                        busy = busy || !active,
-                        onChange = { change -> submit("无法保存设置") { store.updateConfig(change) } },
-                        onSafeMode = { value -> submit("无法保存安全模式") { store.setSafeMode(value) } },
-                    )
-                }
+                FingerprintSettings(
+                    config,
+                    safeMode = state.safeMode,
+                    connected = state.connected,
+                    busy = busy || !active,
+                    bottomClearance = bottomClearance,
+                    onChange = { change -> submit("无法保存设置") { store.updateConfig(change) } },
+                    onSafeMode = { value -> submit("无法保存安全模式") { store.setSafeMode(value) } },
+                )
             } else if (visiblePage == Page.ANIMATION) {
                 val scene = animationScene
                 val draft = pressDrafts[scene] ?: PressDraft(state.config.pressEffect(scene))
@@ -1039,48 +1036,6 @@ private fun ArtworkColorPicker(title: String, selected: Int, enabled: Boolean, o
 
 private fun colorHex(color: Int): String = color.toUInt().toString(16).uppercase().padStart(8, '0')
 
-@Composable
-private fun FingerprintSettings(
-    config: FingerprintConfig,
-    safeMode: Boolean,
-    connected: Boolean,
-    busy: Boolean,
-    onChange: ((FingerprintConfig) -> FingerprintConfig) -> Unit,
-    onSafeMode: (Boolean) -> Unit,
-) {
-    val enabled = connected && !busy
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-        SwitchPreference(
-            config.enabled, { value -> onChange { it.copy(enabled = value) } },
-            title = "总开关",
-            enabled = enabled,
-        )
-        SwitchPreference(
-            safeMode, onSafeMode,
-            title = "安全模式",
-            summary = "暂停本模块的指纹替换和动效。系统界面连续崩溃 3 次后自动开启。",
-            enabled = enabled,
-        )
-        OverlayDropdownPreference(
-            title = "配置复杂度",
-            entry = DropdownEntry(
-                items = ConfigurationLevel.entries.map { level ->
-                    DropdownItem(
-                        text = level.title,
-                        summary = level.description,
-                        selected = level == config.level,
-                        onClick = { if (level != config.level) onChange { it.copy(level = level) } },
-                    )
-                },
-            ),
-            enabled = enabled,
-        )
-    }
-    if (!connected) {
-        Text("连接 LSPosed 后可以切换", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-    }
-}
-
 private val Scene.title: String
     get() = when (this) {
         Scene.LOCKSCREEN -> "亮屏"
@@ -1101,11 +1056,4 @@ internal val ConfigurationLevel.title: String
         ConfigurationLevel.SIMPLE -> "简单"
         ConfigurationLevel.STANDARD -> "标准"
         ConfigurationLevel.DETAILED -> "详细"
-    }
-
-private val ConfigurationLevel.description: String
-    get() = when (this) {
-        ConfigurationLevel.SIMPLE -> "仅简单指纹配置"
-        ConfigurationLevel.STANDARD -> "更多指纹配置与简单指纹动画配置"
-        ConfigurationLevel.DETAILED -> "全部指纹与指纹动画配置"
     }
