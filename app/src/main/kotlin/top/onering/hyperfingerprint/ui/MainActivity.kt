@@ -270,6 +270,10 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     val fingerprintLabel: (Scene) -> String = {
         if (config.level == ConfigurationLevel.STANDARD && it == Scene.LOCKSCREEN) "亮屏与应用" else it.title
     }
+    val syncingPress = page == Page.ANIMATION
+    val syncTargets = if (syncingPress) allScenes - animationScene else fingerprintScenes - fingerprintScene
+    fun syncLabel(scene: Scene) = if (syncingPress) scene.title else fingerprintLabel(scene)
+
     val changedDraft = drafts[fingerprintScene]?.takeIf { it.differsFrom(config.artwork(fingerprintScene)) }
     val changedPress = pressDrafts[animationScene]?.takeIf { it.differsFrom(config.pressEffect(animationScene)) }
     val canApply = state.connected && !busy && when (page) {
@@ -348,15 +352,29 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         }
     }
 
+    suspend fun copyMedia(draft: Draft): Draft {
+        val bytes = draft.staged ?: draft.artwork.asset?.let { store.readAsset(it) }
+        return Draft(draft.artwork.copy(asset = null, cache = null), bytes)
+    }
+
     fun syncTo(target: Scene) {
-        val source = fingerprintScene
-        val draft = drafts[source] ?: Draft(state.config.artwork(source))
         submit("无法同步素材") {
-            val bytes = draft.staged ?: draft.artwork.asset?.let { store.readAsset(it) }
-            val copied = Draft(draft.artwork.copy(asset = null, cache = null), bytes)
-            drafts[target] = copied
-            selectedFingerprint = target
-            if (copied.differsFrom(state.config.artwork(target))) notice("已复制，点右下角的勾生效")
+            val needsApply = if (syncingPress) {
+                val draft = pressDrafts[animationScene] ?: PressDraft(config.pressEffect(animationScene))
+                val applied = config.pressEffect(target)
+                val media = if (draft.mode == PressMode.CUSTOM) copyMedia(draft.media) else Draft(applied.artwork)
+                val copied = draft.copy(media = media)
+                pressDrafts[target] = copied
+                selectedAnimation = target
+                copied.differsFrom(applied)
+            } else {
+                val draft = drafts[fingerprintScene] ?: Draft(config.artwork(fingerprintScene))
+                val copied = copyMedia(draft)
+                drafts[target] = copied
+                selectedFingerprint = target
+                copied.differsFrom(config.artwork(target))
+            }
+            if (needsApply) notice("已复制，点右下角的勾生效")
         }
     }
 
@@ -430,12 +448,17 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         },
     ) { padding ->
         OverlayDialog(show = choosingSync, title = "同步到", onDismissRequest = { choosingSync = false }) {
-            for (target in fingerprintScenes - fingerprintScene) {
+            for (target in syncTargets) {
                 ArrowPreference(
-                    title = fingerprintLabel(target),
+                    title = syncLabel(target),
                     onClick = {
                         choosingSync = false
-                        if (drafts[target]?.differsFrom(state.config.artwork(target)) == true) overwriteSync = target
+                        val hasChanges = if (syncingPress) {
+                            pressDrafts[target]?.differsFrom(config.pressEffect(target)) == true
+                        } else {
+                            drafts[target]?.differsFrom(config.artwork(target)) == true
+                        }
+                        if (hasChanges) overwriteSync = target
                         else syncTo(target)
                     },
                 )
@@ -444,7 +467,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         val overwriteTarget = overwriteSync
         OverlayDialog(
             show = overwriteTarget != null,
-            title = overwriteTarget?.let { "覆盖${fingerprintLabel(it)}的未应用修改？" },
+            title = overwriteTarget?.let { "覆盖${syncLabel(it)}的未应用修改？" },
             onDismissRequest = { overwriteSync = null },
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -498,7 +521,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 )
             } else if (visiblePage == Page.ANIMATION) {
                 val scene = animationScene
-                val draft = pressDrafts[scene] ?: PressDraft(state.config.pressEffect(scene))
+                val applied = config.pressEffect(scene)
+                val draft = pressDrafts[scene] ?: PressDraft(applied)
                 val enabled = active && !busy
                 val artwork = config.artwork(config.iconSource(scene))
                 FingerprintPageLayout(
@@ -579,6 +603,19 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                             )
                         }
                     }
+                    val default = PressEffect.defaultFor(scene)
+                    EditorActions(
+                        onSync = if (detailed) ({ choosingSync = true }) else null,
+                        syncEnabled = enabled && draft.isReady,
+                        resetEnabled = enabled && (applied != default || draft.toEffect() != default || draft.media.staged != null),
+                        onReset = {
+                            submit("无法恢复默认动效") {
+                                if (applied != default) store.resetPressEffect(scene)
+                                pressDrafts.remove(scene)
+                                notice("已恢复默认动效")
+                            }
+                        },
+                    )
                 }
             } else {
                 val scene = fingerprintScene
@@ -621,32 +658,19 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                             picker.launch(ARTWORK_MIME_TYPES)
                         },
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (!simple) {
-                            TextButton(
-                                "同步到…",
-                                onClick = { choosingSync = true },
-                                modifier = Modifier.weight(1f),
-                                minHeight = 48.dp,
-                                enabled = active && !busy && draft.isReady,
-                            )
-                        }
-                        TextButton(
-                            "恢复默认",
-                            onClick = {
-                                val target = scene
-                                submit("无法恢复默认样式") {
-                                    if (applied.type != ArtworkType.SYSTEM) store.save(target, Artwork(), null)
-                                    drafts.remove(target)
-                                    notice("已恢复系统图标")
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            minHeight = 48.dp,
-                            enabled = active && !busy &&
-                                (draft.artwork.type != ArtworkType.SYSTEM || applied.type != ArtworkType.SYSTEM),
-                        )
-                    }
+                    EditorActions(
+                        onSync = if (!simple) ({ choosingSync = true }) else null,
+                        syncEnabled = active && !busy && draft.isReady,
+                        resetEnabled = active && !busy &&
+                            (draft.artwork.type != ArtworkType.SYSTEM || applied.type != ArtworkType.SYSTEM),
+                        onReset = {
+                            submit("无法恢复默认样式") {
+                                if (applied.type != ArtworkType.SYSTEM) store.save(scene, Artwork(), null)
+                                drafts.remove(scene)
+                                notice("已恢复系统图标")
+                            }
+                        },
+                    )
                     if (!state.connected) {
                         Text(
                             "请在 LSPosed 启用模块并勾选「系统界面」",
@@ -657,6 +681,21 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EditorActions(
+    onSync: (() -> Unit)?,
+    syncEnabled: Boolean,
+    resetEnabled: Boolean,
+    onReset: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (onSync != null) {
+            TextButton("同步到…", onSync, modifier = Modifier.weight(1f), minHeight = 48.dp, enabled = syncEnabled)
+        }
+        TextButton("恢复默认", onReset, modifier = Modifier.weight(1f), minHeight = 48.dp, enabled = resetEnabled)
     }
 }
 

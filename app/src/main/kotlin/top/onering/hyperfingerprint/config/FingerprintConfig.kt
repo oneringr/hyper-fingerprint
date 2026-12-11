@@ -25,6 +25,8 @@ data class PressEffect(
         .put("aboveIcon", aboveIcon)
 
     companion object {
+        fun defaultFor(scene: Scene) = PressEffect(if (scene == Scene.APP) PressMode.OFF else PressMode.SYSTEM)
+
         internal fun read(json: JSONObject?): PressEffect {
             if (json == null) return PressEffect()
             val mode = PressMode.entries.firstOrNull { it.name == json.optString("mode") }
@@ -176,7 +178,7 @@ data class FingerprintConfig(
     val app: Artwork = Artwork(),
     val lockscreenPress: PressEffect = PressEffect(),
     val alwaysOnPress: PressEffect = PressEffect(),
-    val appPress: PressEffect = PressEffect(PressMode.OFF),
+    val appPress: PressEffect = PressEffect.defaultFor(Scene.APP),
     val enabled: Boolean = true,
     val level: ConfigurationLevel = ConfigurationLevel.STANDARD,
     val allowSharedAppPress: Boolean = false,
@@ -263,7 +265,7 @@ data class FingerprintConfig(
                 lockscreenPress = lockscreenPress,
                 alwaysOnPress = PressEffect.read(json.optJSONObject("alwaysOnPress")),
                 appPress = json.optJSONObject("appPress")?.let(PressEffect::read)
-                    ?: if (legacyAppPress) lockscreenPress else PressEffect(PressMode.OFF),
+                    ?: if (legacyAppPress) lockscreenPress else PressEffect.defaultFor(Scene.APP),
                 enabled = json.optBoolean("enabled", true),
                 level = ConfigurationLevel.entries.firstOrNull { it.name == json.optString("level") }
                     ?: ConfigurationLevel.DETAILED,

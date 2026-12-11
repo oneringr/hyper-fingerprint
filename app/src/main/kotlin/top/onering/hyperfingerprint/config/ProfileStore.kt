@@ -129,6 +129,11 @@ class ProfileStore(private val app: Application) {
         }
     }.await()
 
+    suspend fun resetPressEffect(scene: Scene) = write {
+        val original = readConfig(preferences)
+        replaceArtworkConfig(original, original.withPressEffect(scene, PressEffect.defaultFor(scene)))
+    }
+
     private suspend fun Connection.saveArtwork(scene: Scene, artwork: Artwork, staged: ByteArray?) {
         val original = readConfig(preferences)
         saveMedia(scene, artwork, staged, original.artwork(scene), original) { selected ->
@@ -150,9 +155,7 @@ class ProfileStore(private val app: Application) {
             if (selected.type != ArtworkType.SYSTEM && cache == null) {
                 cache = render(scene, selected, staged)
             }
-            val updated = update(selected.copy(cache = cache))
-            publish(updated)
-            (original.assets() - updated.assets()).forEach { discardAsset(it) }
+            replaceArtworkConfig(original, update(selected.copy(cache = cache)))
         } catch (failure: Exception) {
             if (newAsset != null) discardAsset(newAsset)
             if (cache != retained) cache?.let { discardAsset(it.name) }
@@ -256,6 +259,11 @@ class ProfileStore(private val app: Application) {
     private fun Connection.publish(config: FingerprintConfig) {
         check(preferences.edit().putString(FingerprintConfig.KEY, config.encode()).commit()) { "保存失败" }
         mutableState.value = connectedState(config)
+    }
+
+    private fun Connection.replaceArtworkConfig(original: FingerprintConfig, updated: FingerprintConfig) {
+        publish(updated)
+        (original.assets() - updated.assets()).forEach { discardAsset(it) }
     }
 
     private fun connectedState(config: FingerprintConfig) =
