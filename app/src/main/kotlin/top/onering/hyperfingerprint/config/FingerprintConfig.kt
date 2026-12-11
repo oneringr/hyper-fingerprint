@@ -8,6 +8,8 @@ enum class ArtworkType { SYSTEM, MOTION, IMAGE, TEXT }
 
 enum class PressMode { SYSTEM, OFF, CUSTOM }
 
+enum class ConfigurationLevel { SIMPLE, STANDARD, DETAILED }
+
 data class PressEffect(
     val mode: PressMode = PressMode.SYSTEM,
     val artwork: Artwork = Artwork(type = ArtworkType.MOTION, scale = 250),
@@ -165,11 +167,21 @@ data class FingerprintConfig(
     val app: Artwork = Artwork(),
     val lockscreenPress: PressEffect = PressEffect(),
     val alwaysOnPress: PressEffect = PressEffect(),
-    val lockscreenEnabled: Boolean = true,
-    val alwaysOnEnabled: Boolean = true,
-    val appPromptEnabled: Boolean = true,
-    val appPressEnabled: Boolean = false,
+    val appPress: PressEffect = PressEffect(PressMode.OFF),
+    val enabled: Boolean = true,
+    val level: ConfigurationLevel = ConfigurationLevel.STANDARD,
+    val allowSharedAppPress: Boolean = false,
 ) {
+    val managesPress: Boolean get() = enabled && level != ConfigurationLevel.SIMPLE
+
+    fun iconSource(scene: Scene) = when (level) {
+        ConfigurationLevel.SIMPLE -> Scene.LOCKSCREEN
+        ConfigurationLevel.STANDARD -> if (scene == Scene.APP) Scene.LOCKSCREEN else scene
+        ConfigurationLevel.DETAILED -> scene
+    }
+
+    fun activeArtwork(scene: Scene) = if (enabled) artwork(iconSource(scene)) else Artwork()
+
     fun artwork(scene: Scene) = when (scene) {
         Scene.LOCKSCREEN -> lockscreen
         Scene.ALWAYS_ON -> alwaysOn
@@ -182,16 +194,27 @@ data class FingerprintConfig(
         Scene.APP -> copy(app = artwork)
     }
 
-    fun pressEffect(scene: Scene) = if (scene == Scene.ALWAYS_ON) alwaysOnPress else lockscreenPress
+    fun pressEffect(scene: Scene) = when (scene) {
+        Scene.LOCKSCREEN -> lockscreenPress
+        Scene.ALWAYS_ON -> alwaysOnPress
+        Scene.APP -> appPress
+    }
+
+    fun activePress(scene: Scene) = when {
+        !managesPress -> PressEffect()
+        level == ConfigurationLevel.DETAILED -> pressEffect(scene)
+        scene == Scene.APP && !allowSharedAppPress -> PressEffect(PressMode.OFF)
+        else -> lockscreenPress
+    }
 
     fun withPressEffect(scene: Scene, effect: PressEffect) = when (scene) {
         Scene.LOCKSCREEN -> copy(lockscreenPress = effect)
         Scene.ALWAYS_ON -> copy(alwaysOnPress = effect)
-        Scene.APP -> error("App prompts follow the lockscreen press effect")
+        Scene.APP -> copy(appPress = effect)
     }
 
     fun assets(): Set<String> =
-        listOf(lockscreen, alwaysOn, app, lockscreenPress.artwork, alwaysOnPress.artwork)
+        (Scene.entries.map(::artwork) + Scene.entries.map { pressEffect(it).artwork })
             .flatMap { listOfNotNull(it.asset, it.cache?.name) }.toSet()
 
     fun encode(): String = JSONObject()
@@ -200,10 +223,10 @@ data class FingerprintConfig(
         .put("app", app.encode())
         .put("lockscreenPress", lockscreenPress.encode())
         .put("alwaysOnPress", alwaysOnPress.encode())
-        .put("lockscreenEnabled", lockscreenEnabled)
-        .put("alwaysOnEnabled", alwaysOnEnabled)
-        .put("appPromptEnabled", appPromptEnabled)
-        .put("appPressEnabled", appPressEnabled)
+        .put("appPress", appPress.encode())
+        .put("enabled", enabled)
+        .put("level", level.name)
+        .put("allowSharedAppPress", allowSharedAppPress)
         .toString()
 
     companion object {
@@ -214,16 +237,24 @@ data class FingerprintConfig(
             if (value.isNullOrEmpty()) return FingerprintConfig()
             val json = JSONObject(value)
             val lockscreen = Artwork.read(json.optJSONObject("lockscreen"))
+            val lockscreenPress = PressEffect.read(json.optJSONObject("lockscreenPress"))
+            val legacyAppPress = json.optBoolean("appPressEnabled")
             return FingerprintConfig(
-                lockscreen = lockscreen,
-                alwaysOn = Artwork.read(json.optJSONObject("alwaysOn")),
-                app = json.optJSONObject("app")?.let(Artwork::read) ?: lockscreen,
-                lockscreenPress = PressEffect.read(json.optJSONObject("lockscreenPress")),
+                lockscreen = if (json.optBoolean("lockscreenEnabled", true)) lockscreen else Artwork(),
+                alwaysOn = if (json.optBoolean("alwaysOnEnabled", true)) {
+                    Artwork.read(json.optJSONObject("alwaysOn"))
+                } else Artwork(),
+                app = if (json.optBoolean("appPromptEnabled", true)) {
+                    json.optJSONObject("app")?.let(Artwork::read) ?: lockscreen
+                } else Artwork(),
+                lockscreenPress = lockscreenPress,
                 alwaysOnPress = PressEffect.read(json.optJSONObject("alwaysOnPress")),
-                lockscreenEnabled = json.optBoolean("lockscreenEnabled", true),
-                alwaysOnEnabled = json.optBoolean("alwaysOnEnabled", true),
-                appPromptEnabled = json.optBoolean("appPromptEnabled", true),
-                appPressEnabled = json.optBoolean("appPressEnabled", false),
+                appPress = json.optJSONObject("appPress")?.let(PressEffect::read)
+                    ?: if (legacyAppPress) lockscreenPress else PressEffect(PressMode.OFF),
+                enabled = json.optBoolean("enabled", true),
+                level = ConfigurationLevel.entries.firstOrNull { it.name == json.optString("level") }
+                    ?: ConfigurationLevel.DETAILED,
+                allowSharedAppPress = json.optBoolean("allowSharedAppPress", legacyAppPress),
             )
         }
     }

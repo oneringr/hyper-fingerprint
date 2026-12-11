@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
@@ -69,6 +70,7 @@ class FingerprintModule : XposedModule() {
     private var idleIconScene: Scene? = null
     private var idleIcon: Bitmap? = null
     @Volatile private var editorView: WeakReference<View>? = null
+    @Volatile private var activeDrawingView: WeakReference<View>? = null
     @Volatile private var aodPressUntil = 0L
     private var scheduledAodEnd = 0L
     private var keepingAodAcrossWake = false
@@ -77,6 +79,8 @@ class FingerprintModule : XposedModule() {
     private val frameMatrix = Matrix()
     private var prefs: SharedPreferences? = null
     private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var installPressHook: (() -> HookHandle)? = null
+    private var pressHook: HookHandle? = null
     private val loader = Executors.newSingleThreadExecutor { task ->
         Thread(task, "HyperFingerprint-artwork").apply { isDaemon = true }
     }
@@ -149,6 +153,8 @@ class FingerprintModule : XposedModule() {
         fun visualTouch(icon: Any, down: Boolean) {
             val effects = touchEffects ?: return
             effects.post(icon) { owner, view ->
+                val current = snapshot
+                if (!current.config.managesPress) return@post
                 val keyguardAuth = keyguard.getBoolean(owner)
                 val isDozing = dozing.getBoolean(owner)
                 val caller = if (!keyguardAuth && !isDozing) previewOwner?.callingPackage() else null
@@ -156,7 +162,6 @@ class FingerprintModule : XposedModule() {
                     if (!view.canDrawArtwork() || (!keyguardAuth && !isDozing && caller == null)) return@post
                     effects.setPressed(view, true)
                     if (caller != null && ValueAnimator.areAnimatorsEnabled()) {
-                        val current = snapshot
                         val preview = current.preview.takeIf { caller == MODULE_PACKAGE }
                         if (pressLayer(current, Scene.APP, preview, caller).mode == PressMode.SYSTEM) {
                             effects.startNative(owner, view)
@@ -174,13 +179,15 @@ class FingerprintModule : XposedModule() {
         if (touchEffects != null) {
             try {
                 val onTouch = iconView.getDeclaredMethod("onTouch", View::class.java, MotionEvent::class.java)
-                hook(onTouch).setId("hyperfingerprint.visual-touch").intercept { chain ->
-                    val action = (chain.args[1] as MotionEvent).actionMasked
-                    val icon = chain.thisObject
-                    chain.proceed().also {
-                        when (action) {
-                            MotionEvent.ACTION_DOWN -> visualTouch(icon, down = true)
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> visualTouch(icon, down = false)
+                installPressHook = {
+                    hook(onTouch).setId("hyperfingerprint.visual-touch").intercept { chain ->
+                        val action = (chain.args[1] as MotionEvent).actionMasked
+                        val icon = chain.thisObject
+                        chain.proceed().also {
+                            when (action) {
+                                MotionEvent.ACTION_DOWN -> visualTouch(icon, down = true)
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> visualTouch(icon, down = false)
+                            }
                         }
                     }
                 }
@@ -223,6 +230,17 @@ class FingerprintModule : XposedModule() {
                 touchEffects?.setPressed(view, false)
                 return@intercept chain.proceed()
             }
+            if (activeDrawingView?.get() !== view) activeDrawingView = WeakReference(view)
+            val current = snapshot
+            if (!current.config.managesPress) {
+                touchEffects?.setPressed(view, false)
+                touchEffects?.restoreIcon(owner, view, visiblePrompt = true)
+                endPress(view)
+            }
+            if (!current.config.enabled) {
+                endPresentation(view)
+                return@intercept chain.proceed()
+            }
             val stockBitmap = (bitmap.get(view) as? Bitmap)?.takeUnless { it.isRecycled }
             val nativeAnimation = animating.getBoolean(view)
             val collectingNow = collecting.getBoolean(owner) || touchEffects?.isPressed(view) == true
@@ -243,7 +261,6 @@ class FingerprintModule : XposedModule() {
                 keyguardAuth -> Scene.LOCKSCREEN
                 else -> Scene.APP
             }
-            val current = snapshot
             val isEditor = callingPackage == MODULE_PACKAGE
             if (isEditor && editorView?.get() !== view) editorView = WeakReference(view)
             val preview = current.preview?.takeIf { isEditor }
@@ -357,10 +374,11 @@ class FingerprintModule : XposedModule() {
     }
 
     private fun pressLayer(state: Snapshot, target: Scene, preview: RenderedPreview?, caller: String?): PressLayer {
+        if (!state.config.managesPress) return SYSTEM_PRESS
         if (preview?.press != null) return preview.press
         val scene = preview?.spec?.scene ?: target
-        if (scene == Scene.APP && (caller == null || !state.config.appPressEnabled)) return NO_PRESS
-        return state.press[if (scene == Scene.APP) Scene.LOCKSCREEN else scene] ?: SYSTEM_PRESS
+        if (scene == Scene.APP && caller == null) return SYSTEM_PRESS
+        return state.press[scene] ?: SYSTEM_PRESS
     }
 
     private fun pressPlayback(view: View, scene: Scene, rendered: Rendered, preview: Boolean): ArtworkPlayback? {
@@ -422,19 +440,34 @@ class FingerprintModule : XposedModule() {
         try {
             val config = FingerprintConfig.decode(prefs?.getString(FingerprintConfig.KEY, null))
             val previous = snapshot
-            val requested = PromptPreview.decode(prefs?.getString(PromptPreview.KEY, null))
-            val icons = buildMap {
-                if (config.lockscreenEnabled) prepare(config.lockscreen, previous.icons[Scene.LOCKSCREEN])
-                    ?.let { put(Scene.LOCKSCREEN, it) }
-                if (config.alwaysOnEnabled) prepare(config.alwaysOn, previous.icons[Scene.ALWAYS_ON])
-                    ?.let { put(Scene.ALWAYS_ON, it) }
-                if (config.appPromptEnabled) prepare(config.app, previous.icons[Scene.APP])
-                    ?.let { put(Scene.APP, it) }
+            val requested = if (config.enabled) PromptPreview.decode(prefs?.getString(PromptPreview.KEY, null)) else null
+            val icons = if (config.enabled) {
+                val settings = Scene.entries.associateWith(config::activeArtwork)
+                val prepared = settings.values.toSet().associateWith { artwork ->
+                    val existing = previous.icons.values.firstOrNull { it.settings == artwork }
+                        ?: previous.icons[settings.entries.first { it.value == artwork }.key]
+                    prepare(artwork, existing)
+                }
+                buildMap {
+                    settings.forEach { (scene, artwork) -> prepared[artwork]?.let { put(scene, it) } }
+                }
+            } else emptyMap()
+            val press = if (config.managesPress) {
+                val settings = Scene.entries.associateWith(config::activePress)
+                val prepared = settings.values.toSet().associateWith { effect ->
+                    val existing = previous.press.values.firstOrNull {
+                        it.mode == effect.mode && it.rendered?.settings == effect.artwork
+                    } ?: previous.press[settings.entries.first { it.value == effect }.key]
+                    preparePress(effect, existing)
+                }
+                settings.mapValues { (_, effect) -> prepared.getValue(effect) }
+            } else emptyMap()
+            if (config.managesPress) {
+                if (pressHook == null) pressHook = installPressHook?.invoke()
+            } else {
+                pressHook?.unhook()
+                pressHook = null
             }
-            val press = mapOf(
-                Scene.LOCKSCREEN to preparePress(config.lockscreenPress, previous.press[Scene.LOCKSCREEN]),
-                Scene.ALWAYS_ON to preparePress(config.alwaysOnPress, previous.press[Scene.ALWAYS_ON]),
-            )
             val preview = when {
                 requested == null -> null
                 requested == previous.preview?.spec -> previous.preview
@@ -447,6 +480,7 @@ class FingerprintModule : XposedModule() {
                 }
             }
             snapshot = Snapshot(config, icons, press, preview)
+            if (previous.config != config) activeDrawingView?.get()?.postInvalidate()
             if (previous.preview !== preview) editorView?.get()?.postInvalidate()
         } catch (failure: Exception) {
             log(Log.WARN, TAG, "Unable to read appearance settings", failure)

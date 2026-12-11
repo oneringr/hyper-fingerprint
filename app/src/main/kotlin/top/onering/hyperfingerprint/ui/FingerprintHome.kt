@@ -37,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.onering.hyperfingerprint.BuildConfig
 import top.onering.hyperfingerprint.R
-import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ProfileState
 import top.onering.hyperfingerprint.config.RootResult
 import top.onering.hyperfingerprint.config.Scene
@@ -72,10 +71,10 @@ internal fun FingerprintHome(
     val config = state.config
     var confirmRestart by rememberSaveable { mutableStateOf(false) }
 
-    fun appearance(artwork: Artwork, enabled: Boolean): String = when {
+    fun appearance(scene: Scene): String = when {
         !state.connected -> "连接后查看"
-        !enabled -> "已关闭"
-        else -> artwork.type.title
+        !config.enabled -> "已关闭"
+        else -> config.activeArtwork(scene).type.title
     }
 
     Row(
@@ -144,13 +143,13 @@ internal fun FingerprintHome(
         )
         ArrowPreference(
             title = "亮屏锁屏",
-            summary = appearance(config.lockscreen, config.lockscreenEnabled),
+            summary = appearance(Scene.LOCKSCREEN),
             startAction = { HomeSceneIcon(R.drawable.ic_nav_light) },
             onClick = { onScene(Scene.LOCKSCREEN) },
         )
         ArrowPreference(
             title = "息屏显示",
-            summary = appearance(config.alwaysOn, config.alwaysOnEnabled),
+            summary = appearance(Scene.ALWAYS_ON),
             startAction = { HomeSceneIcon(R.drawable.ic_nav_dark) },
             onClick = { onScene(Scene.ALWAYS_ON) },
         )

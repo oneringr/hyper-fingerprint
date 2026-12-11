@@ -81,7 +81,7 @@ class ProfileStore(private val app: Application) {
         requireConnection().readSource(name)
     }
 
-    suspend fun updateSwitches(edit: (FingerprintConfig) -> FingerprintConfig) = write {
+    suspend fun updateConfig(edit: (FingerprintConfig) -> FingerprintConfig) = write {
         val updated = edit(readConfig(preferences))
         publish(updated)
     }
@@ -139,26 +139,26 @@ class ProfileStore(private val app: Application) {
     suspend fun beginPreview(scene: Scene, artwork: Artwork, staged: ByteArray?) =
         write { preparePreview(scene, artwork, staged, null) }
 
-    suspend fun beginPressPreview(scene: Scene, effect: PressEffect, staged: ByteArray?) =
+    suspend fun beginPressPreview(scene: Scene, shared: Boolean, effect: PressEffect, staged: ByteArray?) =
         write {
             val config = readConfig(preferences)
-            val enabled = if (scene == Scene.ALWAYS_ON) config.alwaysOnEnabled else config.lockscreenEnabled
-            val artwork = if (enabled && config.artwork(scene).isReady) config.artwork(scene) else Artwork()
-            preparePreview(scene, artwork, staged, effect)
+            val artwork = config.activeArtwork(scene).takeIf { it.isReady } ?: Artwork()
+            val saved = config.pressEffect(if (shared) Scene.LOCKSCREEN else scene).artwork
+            preparePreview(scene, artwork, staged, effect, saved)
         }
 
     private suspend fun Connection.preparePreview(
         scene: Scene, artwork: Artwork, staged: ByteArray?, effect: PressEffect?,
+        saved: Artwork = readConfig(preferences).artwork(scene),
     ): String {
-        val config = readConfig(preferences)
         val id = UUID.randomUUID().toString()
         val temporary = staged?.let { "asset_$id" }
         val customEffect = effect?.takeIf { it.mode == PressMode.CUSTOM }
         val chosen = customEffect?.artwork ?: artwork
         val selected = chosen.copy(asset = temporary ?: chosen.asset, cache = null)
         require(selected.isReady)
-        val saved = if (customEffect != null) config.pressEffect(scene).artwork else config.artwork(scene)
-        val shared = saved.cache?.takeIf { selected.sameRasterAs(saved) }
+        val base = if (effect != null && customEffect == null) artwork else saved
+        val shared = base.cache?.takeIf { selected.sameRasterAs(base) }
         val previous = readPreview()
         var temporaryCache: ArtworkCache? = null
         try {
