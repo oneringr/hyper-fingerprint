@@ -8,11 +8,9 @@ import java.lang.reflect.Method
 internal class PreviewOwner private constructor(private val dialog: Field, private val packageName: Method) {
     @Volatile private var controller: Any? = null
 
-    fun callingPackage(): String? {
-        val instance = controller ?: return null
-        val current = dialog.get(instance) ?: return null
-        return packageName.invoke(current) as? String
-    }
+    fun currentDialog(): Any? = controller?.let { dialog.get(it) }
+
+    fun callingPackage(currentDialog: Any): String? = packageName.invoke(currentDialog) as? String
 
     companion object {
         fun attach(module: XposedModule, loader: ClassLoader): PreviewOwner {

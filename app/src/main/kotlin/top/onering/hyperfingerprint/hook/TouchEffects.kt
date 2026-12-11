@@ -21,12 +21,23 @@ internal class TouchEffects(
 ) {
     private var nativeView: WeakReference<View>? = null
     private var pressedView: WeakReference<View>? = null
+    private var pressedDialog: WeakReference<Any>? = null
 
-    fun isPressed(view: View) = pressedView?.get() === view
+    fun isPressed(view: View, dialog: Any? = null): Boolean {
+        val sameDialog = if (dialog == null) pressedDialog == null else pressedDialog?.get() === dialog
+        return pressedView?.get() === view && sameDialog
+    }
 
-    fun setPressed(view: View, pressed: Boolean) {
-        if (pressed) pressedView = WeakReference(view)
-        else if (isPressed(view)) pressedView = null
+    fun startPress(view: View, dialog: Any?) {
+        pressedView = WeakReference(view)
+        pressedDialog = dialog?.let { WeakReference(it) }
+    }
+
+    fun clearPress(view: View) {
+        if (pressedView?.get() === view) {
+            pressedView = null
+            pressedDialog = null
+        }
     }
 
     fun post(icon: Any?, action: (Any, View) -> Unit) {
