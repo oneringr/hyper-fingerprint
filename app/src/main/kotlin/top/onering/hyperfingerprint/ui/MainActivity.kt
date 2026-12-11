@@ -88,6 +88,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.onering.hyperfingerprint.R
+import top.onering.hyperfingerprint.config.ARTWORK_MIME_TYPES
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ArtworkCacheTooLarge
 import top.onering.hyperfingerprint.config.ArtworkEffect
@@ -95,17 +96,14 @@ import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.ConfigurationLevel
 import top.onering.hyperfingerprint.config.FingerprintApplication
 import top.onering.hyperfingerprint.config.FingerprintConfig
-import top.onering.hyperfingerprint.config.MOTION_MIME_TYPES
 import top.onering.hyperfingerprint.config.PressEffect
 import top.onering.hyperfingerprint.config.PressMode
 import top.onering.hyperfingerprint.config.ProfileStore
 import top.onering.hyperfingerprint.config.RootResult
 import top.onering.hyperfingerprint.config.Scene
-import top.onering.hyperfingerprint.config.STILL_MIME_TYPES
 import top.onering.hyperfingerprint.config.checkRoot
-import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
-import top.onering.hyperfingerprint.config.readPressMediaType
+import top.onering.hyperfingerprint.config.readArtworkMediaType
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ColorPalette
@@ -248,7 +246,6 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     var checkingRoot by remember { mutableStateOf(false) }
     var rootResult by rememberSaveable { mutableStateOf<RootResult?>(null) }
     var pickingScene by rememberSaveable { mutableStateOf(Scene.LOCKSCREEN) }
-    var pickingType by rememberSaveable { mutableStateOf(ArtworkType.IMAGE) }
     var pickingAnimation by rememberSaveable { mutableStateOf(false) }
     var choosingSync by remember { mutableStateOf(false) }
     var overwriteSync by remember { mutableStateOf<Scene?>(null) }
@@ -357,7 +354,6 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val target = pickingScene
-        val type = pickingType
         val isPress = pickingAnimation
         val press = pressDrafts[target] ?: PressDraft(state.config.pressEffect(target))
         val previous = if (isPress) press.media else drafts[target] ?: Draft(state.config.artwork(target))
@@ -365,9 +361,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
             val imported = withContext(Dispatchers.IO) {
                 val bytes = checkNotNull(context.contentResolver.openInputStream(uri))
                     .use { it.readArtworkBytes() }
-                val mediaType = if (isPress) readPressMediaType(bytes) else type
+                val mediaType = readArtworkMediaType(bytes)
                 val artwork = previous.artwork.copy(type = mediaType, asset = null, cache = null)
-                if (!isPress) prepareArtwork(artwork, bytes)
                 Draft(artwork, bytes)
             }
             if (isPress) pressDrafts[target] = press.copy(media = imported)
@@ -538,7 +533,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                                     onClick = {
                                         pickingAnimation = true
                                         pickingScene = scene
-                                        picker.launch((STILL_MIME_TYPES + MOTION_MIME_TYPES).distinct().toTypedArray())
+                                        picker.launch(ARTWORK_MIME_TYPES)
                                     },
                                     enabled = enabled,
                                     modifier = Modifier.fillMaxWidth(),
@@ -598,19 +593,15 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                         backdrop = backdrop,
                         enabled = active && !busy,
                         onType = { type ->
-                            if (type != draft.artwork.type) {
-                                val edited = if (type == ArtworkType.SYSTEM) Artwork()
-                                else draft.artwork.copy(type = type, asset = null)
-                                drafts[scene] = Draft(edited)
-                            }
+                            val edited = if (type == ArtworkType.SYSTEM) Artwork()
+                            else draft.artwork.copy(type = type, asset = null, cache = null)
+                            drafts[scene] = Draft(edited)
                         },
                         onEdit = contentEdit,
                         onPick = {
                             pickingAnimation = false
                             pickingScene = scene
-                            pickingType = draft.artwork.type
-                            val formats = if (pickingType == ArtworkType.MOTION) MOTION_MIME_TYPES else STILL_MIME_TYPES
-                            picker.launch(formats.toTypedArray())
+                            picker.launch(ARTWORK_MIME_TYPES)
                         },
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -734,6 +725,9 @@ private fun FingerprintPageLayout(
     }
 }
 
+private val artworkChoices = listOf(ArtworkType.SYSTEM, ArtworkType.IMAGE, ArtworkType.TEXT)
+private val artworkChoiceTitles = artworkChoices.map { if (it.isMedia) "图片或动图" else it.title }
+
 @Composable
 private fun ArtworkControls(
     draft: Draft,
@@ -744,13 +738,17 @@ private fun ArtworkControls(
     onPick: () -> Unit,
 ) {
     val artwork = draft.artwork
+    val choice = if (artwork.type.isMedia) ArtworkType.IMAGE else artwork.type
     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
         OverlayDropdownPreference(
-            items = ArtworkType.entries.map { it.title },
-            selectedIndex = artwork.type.ordinal,
+            items = artworkChoiceTitles,
+            selectedIndex = artworkChoices.indexOf(choice),
             title = "图标类型",
             enabled = enabled,
-            onSelectedIndexChange = { onType(ArtworkType.entries[it]) },
+            onSelectedIndexChange = { index ->
+                val selected = artworkChoices[index]
+                if (selected != choice) onType(selected)
+            },
         )
         if (artwork.type == ArtworkType.SYSTEM) return@Card
         Column(
@@ -773,9 +771,8 @@ private fun ArtworkControls(
                 }
                 ArtworkColorPicker("文字颜色", artwork.color, enabled) { onEdit(artwork.copy(color = it)) }
             } else {
-                val action = if (draft.staged != null || artwork.asset != null) "更换" else "选择"
                 TextButton(
-                    "$action${artwork.type.title}",
+                    if (draft.isReady) "更换素材" else "选择图片或动图",
                     onClick = onPick,
                     enabled = enabled,
                     minHeight = 48.dp,

@@ -19,8 +19,9 @@ import kotlin.math.roundToInt
 
 private const val MAX_ASSET_BYTES = 16 * 1024 * 1024
 internal const val MAX_DECODED_EDGE = 640
-internal val STILL_MIME_TYPES = listOf("image/png", "image/jpeg", "image/webp")
-internal val MOTION_MIME_TYPES = listOf("image/gif", "image/webp")
+private val STILL_MIME_TYPES = listOf("image/png", "image/jpeg", "image/webp")
+private val MOTION_MIME_TYPES = listOf("image/gif", "image/webp")
+internal val ARTWORK_MIME_TYPES = (STILL_MIME_TYPES + MOTION_MIME_TYPES).distinct().toTypedArray()
 
 fun InputStream.readArtworkBytes(): ByteArray =
     readNBytes(MAX_ASSET_BYTES + 1).also {
@@ -149,7 +150,7 @@ private fun ImageDecoder.ImageInfo.mediaType(): ArtworkType? = when {
     else -> null
 }
 
-internal fun readPressMediaType(bytes: ByteArray): ArtworkType {
+internal fun readArtworkMediaType(bytes: ByteArray): ArtworkType {
     var type: ArtworkType? = null
     ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
         type = requireNotNull(info.mediaType()) { "请选择 PNG、JPG、GIF 或 WebP 素材" }
