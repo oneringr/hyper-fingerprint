@@ -3,7 +3,6 @@ package top.onering.hyperfingerprint.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -20,9 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -52,6 +48,7 @@ internal fun FingerprintSettings(
     safeMode: Boolean,
     connected: Boolean,
     busy: Boolean,
+    active: Boolean,
     bottomClearance: Dp,
     onChange: ((FingerprintConfig) -> FingerprintConfig) -> Unit,
     onSafeMode: (Boolean) -> Unit,
@@ -59,24 +56,9 @@ internal fun FingerprintSettings(
     val enabled = connected && !busy
     val dark = isSystemInDarkTheme()
     val scheme = MiuixTheme.colorScheme
-    val surface = scheme.surface
-    val violet = if (dark) Color(0xFF2F265F) else Color(0xFFDBD0FF)
-    val blue = if (dark) Color(0xFF0D2847) else Color(0xFFC2E5FF)
-    val colors = CardDefaults.defaultColors(color = scheme.surfaceContainer.copy(alpha = 0.84f))
+    val colors = CardDefaults.defaultColors(color = scheme.surfaceContainer.copy(alpha = 0.78f))
 
-    Box(
-        Modifier.fillMaxSize().drawWithCache {
-            val wash = Brush.linearGradient(
-                0f to violet,
-                0.46f to surface,
-                1f to blue,
-                start = Offset(size.width, 0f),
-                end = Offset(0f, size.height),
-            )
-            onDrawBehind { drawRect(wash) }
-        },
-        contentAlignment = Alignment.TopCenter,
-    ) {
+    MiuixSettingsBackground(dark, active) { backdrop ->
         Column(
             Modifier.widthIn(max = 560.dp).fillMaxSize()
                 .displayCutoutPadding().statusBarsPadding()
@@ -95,7 +77,8 @@ internal fun FingerprintSettings(
                 )
                 Text(
                     stringResource(R.string.app_name),
-                    modifier = Modifier.padding(top = 16.dp).semantics { heading() },
+                    modifier = Modifier.padding(top = 16.dp).semantics { heading() }
+                        .then(settingsTitleTint(backdrop, dark)),
                     fontSize = 32.sp,
                     lineHeight = 40.sp,
                     fontWeight = FontWeight.SemiBold,

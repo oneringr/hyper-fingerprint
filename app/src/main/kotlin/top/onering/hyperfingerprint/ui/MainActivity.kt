@@ -486,6 +486,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     safeMode = state.safeMode,
                     connected = state.connected,
                     busy = busy || !active,
+                    active = active,
                     bottomClearance = bottomClearance,
                     onChange = { change -> submit("无法保存设置") { store.updateConfig(change) } },
                     onSafeMode = { value -> submit("无法保存安全模式") { store.setSafeMode(value) } },
