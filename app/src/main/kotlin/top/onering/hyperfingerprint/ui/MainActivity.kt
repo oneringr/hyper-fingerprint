@@ -20,6 +20,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -503,9 +506,11 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     },
                     categories = { if (detailed) SceneTabs(allScenes, scene, enabled = enabled) { selectedAnimation = it } },
                     scene = scene,
+                    preview = {
+                        val effect = draft.media.takeIf { draft.mode == PressMode.CUSTOM && it.isReady }
+                        ArtworkPreview(Draft(artwork), scene, store, state.connected, effect = effect, showGuide = false)
+                    },
                 ) {
-                    val effect = draft.media.takeIf { draft.mode == PressMode.CUSTOM && it.isReady }
-                    ArtworkPreview(Draft(artwork), scene, store, state.connected, effect = effect, showGuide = false)
                     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                         OverlayDropdownPreference(
                             title = "按压动效",
@@ -576,8 +581,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                         }
                     },
                     scene = scene,
+                    preview = { ArtworkPreview(draft, scene, store, state.connected) },
                 ) {
-                    ArtworkPreview(draft, scene, store, state.connected)
                     val contentEdit: (Artwork) -> Unit = { drafts[scene] = draft.copy(artwork = it) }
                     ArtworkControls(
                         draft,
@@ -685,6 +690,7 @@ private fun FingerprintPageLayout(
     actions: @Composable RowScope.() -> Unit = {},
     categories: @Composable () -> Unit = {},
     scene: Scene? = null,
+    preview: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val home = page == Page.HOME
@@ -698,11 +704,20 @@ private fun FingerprintPageLayout(
         if (!home) SmallTopAppBar(title = page.title, actions = actions)
         categories()
         key(scene) {
+            if (preview != null) {
+                BoxWithConstraints(
+                    Modifier.fillMaxWidth().then(insets)
+                        .padding(start = horizontalPadding, top = 8.dp, end = horizontalPadding),
+                ) {
+                    Box(Modifier.heightIn(max = maxHeight / 2), content = { preview() })
+                }
+            }
             val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
             Column(
-                Modifier.fillMaxSize().then(insets).verticalScroll(scroll)
-                    .padding(start = horizontalPadding, top = if (scene != null) 8.dp else 0.dp,
-                        end = horizontalPadding, bottom = 14.dp),
+                Modifier.weight(1f).fillMaxWidth().then(insets)
+                    .padding(top = if (preview != null) 14.dp else 0.dp)
+                    .verticalScroll(scroll)
+                    .padding(start = horizontalPadding, end = horizontalPadding, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 content = content,
             )
