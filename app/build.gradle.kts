@@ -16,15 +16,11 @@ abstract class BuildTime : ValueSource<String, ValueSourceParameters.None> {
 }
 
 val buildTime = providers.of(BuildTime::class.java) {}
+val unsignedRelease = providers.gradleProperty("unsignedRelease").map(String::toBoolean).getOrElse(false)
 val localSigningDir = providers.fileContents(rootProject.layout.projectDirectory.file("signing-dir.local"))
     .asText.map(String::trim).filter(String::isNotEmpty)
 val signingDir = providers.environmentVariable("HYPER_FINGERPRINT_SIGNING_DIR")
     .orElse(localSigningDir).orElse("signing").map { rootProject.file(it) }
-val signingProperties = Properties().apply {
-    val config = signingDir.get().resolve("config.txt")
-    if (config.isFile) config.inputStream().use(::load)
-}
-
 android {
     namespace = "top.onering.hyperfingerprint"
     ndkVersion = "27.3.13750724"
@@ -56,17 +52,23 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = signingDir.get().resolve("sign-key.jks")
-            storePassword = signingProperties.getProperty("storePassword")
-            keyAlias = signingProperties.getProperty("keyAlias")
-            keyPassword = signingProperties.getProperty("keyPassword")
+        if (!unsignedRelease) {
+            val directory = signingDir.get()
+            val properties = Properties()
+            val config = directory.resolve("config.txt")
+            if (config.isFile) config.inputStream().use(properties::load)
+            create("release") {
+                storeFile = directory.resolve("sign-key.jks")
+                storePassword = properties.getProperty("storePassword")
+                keyAlias = properties.getProperty("keyAlias")
+                keyPassword = properties.getProperty("keyPassword")
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            if (!unsignedRelease) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

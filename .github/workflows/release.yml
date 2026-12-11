@@ -7,27 +7,68 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag, for example v1.0.18
+        description: Release tag or expected version when checking main, for example v2.1.4
         required: true
         type: string
+      verify_only:
+        description: Build and sign main for verification without publishing a Release
+        type: boolean
+        default: false
 
 concurrency:
   group: android-release-${{ inputs.tag || github.ref_name }}
 
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  BUILD_TOOLS_VERSION: '37.0.0'
+
 jobs:
-  release:
+  build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      contents: read
+    outputs:
+      tag-object: ${{ steps.source.outputs.tag-object }}
+      unsigned-artifact: ${{ steps.unsigned.outputs.artifact-id }}
 
     steps:
+      - name: Validate version tag format
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a version tag of the form vX.Y.Z.' >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          ref: ${{ inputs.verify_only && github.sha || format('refs/tags/{0}', env.RELEASE_TAG) }}
+
+      - name: Verify release source
+        if: ${{ !inputs.verify_only }}
+        id: source
+        run: |
+          ref="refs/tags/$RELEASE_TAG"
+          tag_object=$(git rev-parse --verify "$ref")
+          commit=$(git rev-parse --verify "$ref^{commit}")
+          if [[ "$commit" != "$(git rev-parse HEAD)" || ( "$GITHUB_EVENT_NAME" == push && "$commit" != "$GITHUB_SHA" ) ]]; then
+            echo 'The release tag does not match the checked-out commit.' >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo 'The release commit must be in main.' >&2
+            exit 1
+          fi
+          printf 'tag-object=%s\n' "$tag_object" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -37,56 +78,154 @@ jobs:
       - name: Install Android SDK and NDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platforms;android-37.2 build-tools;37.0.0 ndk;27.3.13750724'
+          packages: 'platforms;android-37.2 build-tools;${{ env.BUILD_TOOLS_VERSION }} ndk;27.3.13750724'
           log-accepted-android-sdk-licenses: 'false'
 
-      - name: Build and lint release APKs
-        env:
-          SIGNING_KEY_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
-          SIGNING_PROPERTIES_BASE64: ${{ secrets.ANDROID_SIGNING_PROPERTIES_BASE64 }}
-        run: |
-          : "${SIGNING_KEY_BASE64:?Set ANDROID_SIGNING_KEY_BASE64 in Actions secrets}"
-          : "${SIGNING_PROPERTIES_BASE64:?Set ANDROID_SIGNING_PROPERTIES_BASE64 in Actions secrets}"
-          export HYPER_FINGERPRINT_SIGNING_DIR
-          HYPER_FINGERPRINT_SIGNING_DIR="$(mktemp -d)"
-          trap 'rm -f -- "$HYPER_FINGERPRINT_SIGNING_DIR/sign-key.jks" "$HYPER_FINGERPRINT_SIGNING_DIR/config.txt"; rmdir -- "$HYPER_FINGERPRINT_SIGNING_DIR"' EXIT
-          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "$HYPER_FINGERPRINT_SIGNING_DIR/sign-key.jks"
-          printf '%s' "$SIGNING_PROPERTIES_BASE64" | base64 --decode > "$HYPER_FINGERPRINT_SIGNING_DIR/config.txt"
-          unset SIGNING_KEY_BASE64 SIGNING_PROPERTIES_BASE64
-          ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+      - name: Build and lint unsigned APKs
+        run: ./gradlew --no-daemon -PunsignedRelease=true :app:assembleRelease :app:lintRelease
 
-      - name: Verify tag and APKs
-        id: apk
+      - name: Verify unsigned APKs
         run: |
-          output=app/build/outputs/apk/release
-          build_tools="$ANDROID_HOME/build-tools/37.0.0"
+          build_tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          mkdir -p "$RUNNER_TEMP/unsigned"
 
           verify_apk() {
-            local variant="$1" expected_abis="$2" file version apk abis
-            file="app-$variant-release.apk"
-            version="$(jq -er --arg file "$file" '.elements[] | select(.outputFile == $file) | .versionName' "$output/output-metadata.json")"
-            if [[ "$RELEASE_TAG" != "v$version" ]]; then
-              printf 'Tag %s does not match APK version %s in %s\n' "$RELEASE_TAG" "$version" "$file" >&2
+            local variant="$1" expected_abis="$2" apk package abis
+            apk="app/build/outputs/apk/release/app-$variant-release-unsigned.apk"
+            package=$("$build_tools/aapt2" dump badging "$apk" | sed -n '1p')
+            if [[ "$package" != "package: name='top.onering.hyperfingerprint' "* || "$package" != *" versionName='${RELEASE_TAG#v}' "* ]]; then
+              printf 'APK package or version mismatch for %s: %s\n' "$RELEASE_TAG" "$package" >&2
               return 1
             fi
-            apk="$RUNNER_TEMP/HyperFingerprint-$version-$variant.apk"
-            cp "$output/$file" "$apk"
-            abis="$(unzip -Z1 "$apk" | awk -F/ '/^lib\/[^/]+\/[^/]+\.so$/ { print $2 }' | LC_ALL=C sort -u | paste -sd ' ' -)"
+            abis=$(unzip -Z1 "$apk" | awk -F/ '/^lib\/[^/]+\/[^/]+\.so$/ { print $2 }' | LC_ALL=C sort -u | paste -sd ' ' -)
             if [[ "$abis" != "$expected_abis" ]]; then
-              printf 'Unexpected ABIs in %s: %s\n' "$file" "$abis" >&2
+              printf 'Unexpected ABIs in %s: %s\n' "$apk" "$abis" >&2
               return 1
             fi
-            "$build_tools/apksigner" verify --verbose "$apk"
-            "$build_tools/zipalign" -c -P 16 4 "$apk"
-            printf '%s=%s\n' "$variant" "$apk" >> "$GITHUB_OUTPUT"
+            if "$build_tools/apksigner" verify "$apk" > /dev/null 2>&1; then
+              printf 'Expected an unsigned APK: %s\n' "$apk" >&2
+              return 1
+            fi
+            cp "$apk" "$RUNNER_TEMP/unsigned/$variant.apk"
           }
 
           verify_apk arm64-v8a 'arm64-v8a'
           verify_apk universal 'arm64-v8a armeabi-v7a x86 x86_64'
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: unsigned
+        with:
+          name: unsigned-apks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-signing
+    outputs:
+      signed-artifact: ${{ steps.signed.outputs.artifact-id }}
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.unsigned-artifact }}
+          path: ${{ runner.temp }}/unsigned
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'build-tools;${{ env.BUILD_TOOLS_VERSION }}'
+          log-accepted-android-sdk-licenses: 'false'
+
+      - name: Align APKs
+        run: |
+          mkdir -p "$RUNNER_TEMP/signed"
+          for variant in arm64-v8a universal; do
+            "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/zipalign" -P 16 -f 4 \
+              "$RUNNER_TEMP/unsigned/$variant.apk" "$RUNNER_TEMP/$variant-aligned.apk"
+          done
+
+      - name: Sign APKs
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.RELEASE_KEY_BASE64 }}
+          SIGNING_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          : "${SIGNING_KEY_BASE64:?Missing release keystore}"
+          : "${SIGNING_KEY_ALIAS:?Missing release key alias}"
+          : "${SIGNING_STORE_PASSWORD:?Missing release keystore password}"
+          : "${SIGNING_KEY_PASSWORD:?Missing release key password}"
+          keystore=$(mktemp "$RUNNER_TEMP/release-keystore.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "$keystore"
+          unset SIGNING_KEY_BASE64
+          for variant in arm64-v8a universal; do
+            "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" sign \
+              --ks "$keystore" --ks-key-alias "$SIGNING_KEY_ALIAS" \
+              --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD \
+              --v2-signing-enabled true --v4-signing-enabled false \
+              --out "$RUNNER_TEMP/signed/HyperFingerprint-${RELEASE_TAG#v}-$variant.apk" \
+              "$RUNNER_TEMP/$variant-aligned.apk"
+          done
+
+      - name: Verify release certificate and alignment
+        env:
+          EXPECTED_CERT_SHA256: '4b399514973eff51b05250f111e35e5e8628f14dcc97fdd8f263a7cadc11a004'
+        run: |
+          build_tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          for variant in arm64-v8a universal; do
+            apk="$RUNNER_TEMP/signed/HyperFingerprint-${RELEASE_TAG#v}-$variant.apk"
+            verification=$("$build_tools/apksigner" verify --verbose --print-certs "$apk")
+            fingerprint=$(printf '%s\n' "$verification" | awk '/: certificate SHA-256 digest:/ {print tolower($NF)}' | sort -u)
+            if ! grep -Fxq 'Number of signers: 1' <<< "$verification" || [[ "$fingerprint" != "$EXPECTED_CERT_SHA256" ]]; then
+              printf 'Unexpected signing certificate in %s\n' "$apk" >&2
+              exit 1
+            fi
+            "$build_tools/zipalign" -c -P 16 4 "$apk"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: signed
+        with:
+          name: signed-apks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: ${{ !inputs.verify_only }}
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed-artifact }}
+          path: ${{ runner.temp }}/signed
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          ARM64_APK: ${{ steps.apk.outputs['arm64-v8a'] }}
-          UNIVERSAL_APK: ${{ steps.apk.outputs.universal }}
-        run: gh release create "$RELEASE_TAG" "$ARM64_APK" "$UNIVERSAL_APK" --verify-tag --title "澎湃指纹 $RELEASE_TAG" --notes-from-tag
+          EXPECTED_TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")
+          ref=$(jq -er '.object.sha' <<< "$tag")
+          if [[ "$ref" != "$EXPECTED_TAG_OBJECT" ]]; then
+            echo 'The release tag changed after the build.' >&2
+            exit 1
+          fi
+          type=$(jq -er '.object.type' <<< "$tag")
+          case "$type" in
+            tag|commit) gh api "repos/$GITHUB_REPOSITORY/git/${type}s/$ref" --jq .message > "$RUNNER_TEMP/release-notes.md" ;;
+            *) echo "Unsupported release ref type: $type" >&2; exit 1 ;;
+          esac
+          prefix="$RUNNER_TEMP/signed/HyperFingerprint-${RELEASE_TAG#v}"
+          gh release create "$RELEASE_TAG" "$prefix-arm64-v8a.apk" "$prefix-universal.apk" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "澎湃指纹 $RELEASE_TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
