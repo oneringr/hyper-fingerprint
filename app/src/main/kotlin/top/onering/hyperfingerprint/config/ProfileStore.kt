@@ -95,7 +95,7 @@ class ProfileStore(private val app: Application) {
             val original = readConfig(preferences)
             val previous = original.pressEffect(scene).artwork
             if (effect.mode == PressMode.CUSTOM) {
-                require(effect.artwork.type == ArtworkType.MOTION)
+                require(effect.artwork.type.isMedia)
                 saveMedia(scene, effect.artwork, staged, previous, original) { selected ->
                     original.withPressEffect(scene, effect.copy(artwork = selected))
                 }

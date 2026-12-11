@@ -22,6 +22,7 @@ import java.nio.channels.FileChannel
 import java.util.concurrent.Executors
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ArtworkPlayback
+import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.FingerprintConfig
 import top.onering.hyperfingerprint.config.MAX_RENDER_BYTES
 import top.onering.hyperfingerprint.config.PreparedArtwork
@@ -491,7 +492,8 @@ class FingerprintModule : XposedModule() {
         PressMode.SYSTEM -> SYSTEM_PRESS
         PressMode.OFF -> NO_PRESS
         PressMode.CUSTOM -> prepare(effect.artwork, previous?.rendered, cacheOnly = true)
-            ?.takeIf { it.artwork.animation != null }?.let { PressLayer(PressMode.CUSTOM, it) } ?: SYSTEM_PRESS
+            ?.takeIf { (it.artwork.animation != null) == (effect.artwork.type == ArtworkType.MOTION) }
+            ?.let { PressLayer(PressMode.CUSTOM, it) } ?: SYSTEM_PRESS
     }
 
     private fun prepare(artwork: Artwork, previous: Rendered?, cacheOnly: Boolean = false): Rendered? {

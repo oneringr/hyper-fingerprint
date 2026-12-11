@@ -4,7 +4,11 @@ import org.json.JSONObject
 
 enum class Scene { LOCKSCREEN, ALWAYS_ON, APP }
 
-enum class ArtworkType { SYSTEM, MOTION, IMAGE, TEXT }
+enum class ArtworkType {
+    SYSTEM, MOTION, IMAGE, TEXT;
+
+    val isMedia: Boolean get() = this == IMAGE || this == MOTION
+}
 
 enum class PressMode { SYSTEM, OFF, CUSTOM }
 
@@ -21,7 +25,7 @@ data class PressEffect(
             if (json == null) return PressEffect()
             val mode = PressMode.entries.firstOrNull { it.name == json.optString("mode") }
                 ?: return PressEffect()
-            val artwork = Artwork.read(json.optJSONObject("artwork")).takeIf { it.type == ArtworkType.MOTION }
+            val artwork = Artwork.read(json.optJSONObject("artwork")).takeIf { it.type.isMedia }
                 ?: return PressEffect(mode)
             return PressEffect(mode, artwork)
         }

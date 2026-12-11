@@ -95,14 +95,17 @@ import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.ConfigurationLevel
 import top.onering.hyperfingerprint.config.FingerprintApplication
 import top.onering.hyperfingerprint.config.FingerprintConfig
+import top.onering.hyperfingerprint.config.MOTION_MIME_TYPES
 import top.onering.hyperfingerprint.config.PressEffect
 import top.onering.hyperfingerprint.config.PressMode
 import top.onering.hyperfingerprint.config.ProfileStore
 import top.onering.hyperfingerprint.config.RootResult
 import top.onering.hyperfingerprint.config.Scene
+import top.onering.hyperfingerprint.config.STILL_MIME_TYPES
 import top.onering.hyperfingerprint.config.checkRoot
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.readArtworkBytes
+import top.onering.hyperfingerprint.config.readPressMediaType
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ColorPalette
@@ -331,7 +334,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     fun applyPressDraft(scene: Scene) {
         if (page != Page.ANIMATION || animationScene != scene || !state.connected) return
         val draft = changedPress?.takeIf { it.isReady } ?: return
-        submit("应用失败，请检查动图和 LSPosed 连接") {
+        submit("应用失败，请检查素材和 LSPosed 连接") {
             if (draft.mode == PressMode.CUSTOM) notice("正在后台生成动效缓存")
             store.savePressEffect(scene, draft.toEffect(), draft.media.staged.takeIf { draft.mode == PressMode.CUSTOM })
             pressDrafts.remove(scene)
@@ -358,15 +361,15 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         val isPress = pickingAnimation
         val press = pressDrafts[target] ?: PressDraft(state.config.pressEffect(target))
         val previous = if (isPress) press.media else drafts[target] ?: Draft(state.config.artwork(target))
-        val newArtwork = previous.artwork.copy(type = type, asset = null)
         submit("无法读取素材，请检查格式和大小") {
-            val bytes = withContext(Dispatchers.IO) {
-                val content = checkNotNull(context.contentResolver.openInputStream(uri))
+            val imported = withContext(Dispatchers.IO) {
+                val bytes = checkNotNull(context.contentResolver.openInputStream(uri))
                     .use { it.readArtworkBytes() }
-                prepareArtwork(newArtwork, content)
-                content
+                val mediaType = if (isPress) readPressMediaType(bytes) else type
+                val artwork = previous.artwork.copy(type = mediaType, asset = null, cache = null)
+                if (!isPress) prepareArtwork(artwork, bytes)
+                Draft(artwork, bytes)
             }
-            val imported = Draft(newArtwork, bytes)
             if (isPress) pressDrafts[target] = press.copy(media = imported)
             else drafts[target] = imported
         }
@@ -531,12 +534,11 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 TextButton(
-                                    if (draft.media.isReady) "更换动图" else "选择动图",
+                                    if (draft.media.isReady) "更换素材" else "选择图片或动图",
                                     onClick = {
                                         pickingAnimation = true
                                         pickingScene = scene
-                                        pickingType = ArtworkType.MOTION
-                                        picker.launch(arrayOf("image/gif", "image/webp"))
+                                        picker.launch((STILL_MIME_TYPES + MOTION_MIME_TYPES).distinct().toTypedArray())
                                     },
                                     enabled = enabled,
                                     modifier = Modifier.fillMaxWidth(),
@@ -607,10 +609,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                             pickingAnimation = false
                             pickingScene = scene
                             pickingType = draft.artwork.type
-                            picker.launch(
-                                if (pickingType == ArtworkType.MOTION) arrayOf("image/gif", "image/webp")
-                                else arrayOf("image/png", "image/jpeg", "image/webp"),
-                            )
+                            val formats = if (pickingType == ArtworkType.MOTION) MOTION_MIME_TYPES else STILL_MIME_TYPES
+                            picker.launch(formats.toTypedArray())
                         },
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

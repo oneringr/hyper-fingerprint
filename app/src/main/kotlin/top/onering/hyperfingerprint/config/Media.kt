@@ -19,6 +19,8 @@ import kotlin.math.roundToInt
 
 private const val MAX_ASSET_BYTES = 16 * 1024 * 1024
 internal const val MAX_DECODED_EDGE = 640
+internal val STILL_MIME_TYPES = listOf("image/png", "image/jpeg", "image/webp")
+internal val MOTION_MIME_TYPES = listOf("image/gif", "image/webp")
 
 fun InputStream.readArtworkBytes(): ByteArray =
     readNBytes(MAX_ASSET_BYTES + 1).also {
@@ -139,8 +141,22 @@ internal fun decodeArtworkFrame(bytes: ByteArray): Bitmap =
     }
 
 internal fun Artwork.usesSameMedia(other: Artwork): Boolean =
-    asset != null && asset == other.asset && type == other.type &&
-        (type == ArtworkType.IMAGE || type == ArtworkType.MOTION)
+    asset != null && asset == other.asset && type == other.type && type.isMedia
+
+private fun ImageDecoder.ImageInfo.mediaType(): ArtworkType? = when {
+    isAnimated && mimeType in MOTION_MIME_TYPES -> ArtworkType.MOTION
+    !isAnimated && mimeType in STILL_MIME_TYPES -> ArtworkType.IMAGE
+    else -> null
+}
+
+internal fun readPressMediaType(bytes: ByteArray): ArtworkType {
+    var type: ArtworkType? = null
+    ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        type = requireNotNull(info.mediaType()) { "请选择 PNG、JPG、GIF 或 WebP 素材" }
+        resize(decoder, info)
+    }
+    return checkNotNull(type)
+}
 
 fun prepareArtwork(settings: Artwork, bytes: ByteArray? = null): PreparedArtwork? {
     if (settings.type == ArtworkType.SYSTEM) return null
@@ -151,10 +167,9 @@ fun prepareArtwork(settings: Artwork, bytes: ByteArray? = null): PreparedArtwork
     val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
     val animated = settings.type == ArtworkType.MOTION
     val drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-        require(
-            if (animated) info.isAnimated && info.mimeType in listOf("image/gif", "image/webp")
-            else !info.isAnimated && info.mimeType in listOf("image/png", "image/jpeg", "image/webp")
-        ) { if (animated) "请选择 GIF 或动态 WebP" else "请选择 PNG、JPG 或静态 WebP" }
+        require(info.mediaType() == settings.type) {
+            if (animated) "请选择 GIF 或动态 WebP" else "请选择 PNG、JPG 或静态 WebP"
+        }
         resize(decoder, info)
     }
     val first = if (animated) ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
