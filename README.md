@@ -34,3 +34,7 @@
 - 到「亮屏」或「息屏」页选择素材并调整效果。点右上角的指纹图标试按，点底栏右侧的勾应用。
 - 图片支持 PNG、JPEG、WebP，动图支持 GIF、动态 WebP。单个素材最大 16 MB。可把当前样式同步到另一页。
 - 在「设置」中可分别启用亮屏、息屏和应用内指纹验证的自定义图标。应用内指纹验证使用亮屏样式。
+
+## 开源许可
+
+本项目采用 [GNU GPL v3（GPL-3.0-only）](LICENSE)。Miuix 示例代码保留原有版权声明，遵循 [Apache License 2.0](app/src/main/assets/licenses/miuix-apache-2.0.txt)。
