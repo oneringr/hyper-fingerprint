@@ -37,4 +37,4 @@
 
 ## 开源许可
 
-本项目采用 [GNU GPL v3（GPL-3.0-only）](LICENSE)。Miuix 示例代码保留原有版权声明，遵循 [Apache License 2.0](app/src/main/assets/licenses/miuix-apache-2.0.txt)。
+本项目采用 [GNU GPL v3（GPL-3.0-only）](LICENSE)。Miuix 示例代码保留原有版权声明，遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。

@@ -66,10 +66,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -87,7 +85,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.ARTWORK_MIME_TYPES
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ArtworkCacheTooLarge
@@ -128,13 +125,18 @@ import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.AppSettings
 import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
+import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
+import top.yukonga.miuix.kmp.icon.symbol.MotionPhoto
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -214,11 +216,11 @@ private data class PressDraft(val mode: PressMode, val media: Draft, val aboveIc
     fun toEffect() = PressEffect(mode, media.artwork, aboveIcon)
 }
 
-private enum class Page(val title: String, val icon: Int) {
-    HOME("首页", R.drawable.ic_nav_home),
-    FINGERPRINT("指纹", R.drawable.ic_nav_fingerprint),
-    ANIMATION("动画", R.drawable.ic_nav_animation),
-    SETTINGS("设置", R.drawable.ic_nav_settings),
+private enum class Page(val title: String, val icon: VariableSymbol) {
+    HOME("首页", MiuixIcons.Symbol.HomeScreen),
+    FINGERPRINT("指纹", MiuixIcons.Symbol.FingerprintFacePassword),
+    ANIMATION("动画", MiuixIcons.Symbol.MotionPhoto),
+    SETTINGS("设置", MiuixIcons.Symbol.AppSettings),
 }
 
 private val lockScenes = listOf(Scene.ALWAYS_ON, Scene.LOCKSCREEN)
@@ -254,6 +256,9 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     val simple = config.level == ConfigurationLevel.SIMPLE
     val detailed = config.level == ConfigurationLevel.DETAILED
     val pages = if (simple) Page.entries - Page.ANIMATION else Page.entries
+    val navigationItems = remember(pages) {
+        pages.map { GlassNavigationItem(it.icon.toImageVector(), it.title) }
+    }
     val page = selectedPage.takeIf { it in pages } ?: Page.FINGERPRINT
     val fingerprintScenes = when (config.level) {
         ConfigurationLevel.SIMPLE -> listOf(Scene.LOCKSCREEN)
@@ -380,7 +385,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             GlassNavigationBar(
-                items = pages.map { GlassNavigationItem(ImageVector.vectorResource(it.icon), it.title) },
+                items = navigationItems,
                 selectedIndex = pages.indexOf(page),
                 onSelect = { if (!busy) selectedPage = pages[it] },
                 backdrop = backdrop,
