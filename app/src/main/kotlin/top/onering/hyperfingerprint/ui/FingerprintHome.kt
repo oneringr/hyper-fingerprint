@@ -38,9 +38,10 @@ import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.ProfileState
 import top.onering.hyperfingerprint.config.RootResult
 import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -69,6 +70,16 @@ internal fun FingerprintHome(
     onRestartSystemUi: () -> Unit,
 ) {
     val config = state.config
+    val masterDisabled = state.connected && !config.enabled
+    val safeModeEnabled = state.connected && state.safeMode
+    val warningTextColor = if (isSystemInDarkTheme()) Color(0xFFFF9592) else Color(0xFFCE2C31)
+    val summaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val pauseReason = when {
+        masterDisabled && safeModeEnabled -> "总开关已关闭，安全模式已开启"
+        masterDisabled -> "总开关已关闭"
+        safeModeEnabled -> "安全模式已开启"
+        else -> null
+    }
     var confirmRestart by rememberSaveable { mutableStateOf(false) }
 
     val unavailable = "连接后查看"
@@ -119,7 +130,7 @@ internal fun FingerprintHome(
             )
         }
     }
-    ConnectionCard(state.connected, checkingConnection)
+    ConnectionCard(state.connected, checkingConnection, pauseReason)
     Card(Modifier.fillMaxWidth()) {
         ArrowPreference(
             title = "Root 权限",
@@ -140,6 +151,7 @@ internal fun FingerprintHome(
         BasicComponent(
             title = "总开关",
             summary = if (state.connected) toggleStatus(config.enabled) else unavailable,
+            summaryColor = BasicComponentDefaults.summaryColor(color = if (masterDisabled) warningTextColor else summaryColor),
             startAction = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.Power), null) },
         )
         BasicComponent(
@@ -150,6 +162,7 @@ internal fun FingerprintHome(
         BasicComponent(
             title = "安全模式",
             summary = if (state.connected) toggleStatus(state.safeMode) else unavailable,
+            summaryColor = BasicComponentDefaults.summaryColor(color = if (safeModeEnabled) warningTextColor else summaryColor),
             startAction = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus), null) },
         )
     }
@@ -171,10 +184,15 @@ internal fun FingerprintHome(
 private fun toggleStatus(enabled: Boolean): String = if (enabled) "已开启" else "已关闭"
 
 @Composable
-private fun ConnectionCard(connected: Boolean, checking: Boolean) {
+private fun ConnectionCard(connected: Boolean, checking: Boolean, pauseReason: String?) {
     val dark = isSystemInDarkTheme()
     val scheme = MiuixTheme.colorScheme
     val (title, background, accent) = when {
+        pauseReason != null -> Triple(
+            "LSPosed 已连接",
+            if (dark) Color(0xFF302008) else Color(0xFFFFF7C2),
+            if (dark) Color(0xFFFFCA16) else Color(0xFFAB6400),
+        )
         connected -> Triple(
             "LSPosed 已连接",
             if (dark) Color(0xFF132D21) else Color(0xFFE6F6EB),
@@ -194,7 +212,7 @@ private fun ConnectionCard(connected: Boolean, checking: Boolean) {
     ) {
         Box(Modifier.fillMaxWidth().heightIn(min = 110.dp)) {
             if (!checking || connected) {
-                ConnectionMark(connected, accent, Modifier.matchParentSize())
+                ConnectionMark(connected, pauseReason != null, accent, Modifier.matchParentSize())
             }
             Column(
                 Modifier.align(Alignment.CenterStart).padding(
@@ -206,6 +224,9 @@ private fun ConnectionCard(connected: Boolean, checking: Boolean) {
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(title, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+                if (pauseReason != null) {
+                    Text("$pauseReason。\n指纹自定义已暂停。", fontSize = 14.sp)
+                }
                 Text("模块版本 ${BuildConfig.VERSION_NAME}", fontSize = 14.sp)
                 Text("构建时间 ${BuildConfig.BUILD_TIME}", fontSize = 14.sp)
                 if (!checking && !connected) {
@@ -217,25 +238,36 @@ private fun ConnectionCard(connected: Boolean, checking: Boolean) {
 }
 
 @Composable
-private fun ConnectionMark(connected: Boolean, color: Color, modifier: Modifier) {
+private fun ConnectionMark(connected: Boolean, showInfo: Boolean, color: Color, modifier: Modifier) {
     Canvas(modifier) {
         val center = Offset(size.width - 29.dp.toPx(), size.height - 24.dp.toPx())
         val stroke = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         drawCircle(color, radius = 41.dp.toPx(), center = center, style = stroke)
-        val mark = Path().apply {
-            if (connected) {
-                moveTo(center.x - 20.dp.toPx(), center.y + 4.dp.toPx())
-                lineTo(center.x - 8.dp.toPx(), center.y + 16.dp.toPx())
-                lineTo(center.x + 20.dp.toPx(), center.y - 13.dp.toPx())
-            } else {
-                val reach = 15.dp.toPx()
-                moveTo(center.x - reach, center.y - reach)
-                lineTo(center.x + reach, center.y + reach)
-                moveTo(center.x - reach, center.y + reach)
-                lineTo(center.x + reach, center.y - reach)
+        if (showInfo) {
+            drawCircle(color, radius = 4.5.dp.toPx(), center = center - Offset(0f, 16.dp.toPx()))
+            drawLine(
+                color,
+                start = center - Offset(0f, 1.dp.toPx()),
+                end = center + Offset(0f, 16.dp.toPx()),
+                strokeWidth = stroke.width,
+                cap = stroke.cap,
+            )
+        } else {
+            val mark = Path().apply {
+                if (connected) {
+                    moveTo(center.x - 20.dp.toPx(), center.y + 4.dp.toPx())
+                    lineTo(center.x - 8.dp.toPx(), center.y + 16.dp.toPx())
+                    lineTo(center.x + 20.dp.toPx(), center.y - 13.dp.toPx())
+                } else {
+                    val reach = 15.dp.toPx()
+                    moveTo(center.x - reach, center.y - reach)
+                    lineTo(center.x + reach, center.y + reach)
+                    moveTo(center.x - reach, center.y + reach)
+                    lineTo(center.x + reach, center.y - reach)
+                }
             }
+            drawPath(mark, color, style = stroke)
         }
-        drawPath(mark, color, style = stroke)
     }
 }
 
