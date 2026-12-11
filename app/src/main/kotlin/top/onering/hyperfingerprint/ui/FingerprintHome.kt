@@ -25,9 +25,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -39,7 +37,7 @@ import top.onering.hyperfingerprint.BuildConfig
 import top.onering.hyperfingerprint.R
 import top.onering.hyperfingerprint.config.ProfileState
 import top.onering.hyperfingerprint.config.RootResult
-import top.onering.hyperfingerprint.config.Scene
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -51,7 +49,10 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Key
 import top.yukonga.miuix.kmp.icon.symbol.PhoneIcon
+import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
+import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -66,16 +67,11 @@ internal fun FingerprintHome(
     checkingRoot: Boolean,
     onCheckRoot: () -> Unit,
     onRestartSystemUi: () -> Unit,
-    onScene: (Scene) -> Unit,
 ) {
     val config = state.config
     var confirmRestart by rememberSaveable { mutableStateOf(false) }
 
-    fun appearance(scene: Scene): String = when {
-        !state.connected -> "连接后查看"
-        !config.enabled -> "已关闭"
-        else -> config.activeArtwork(scene).type.title
-    }
+    val unavailable = "连接后查看"
 
     Row(
         Modifier.fillMaxWidth().padding(start = 6.dp, top = 28.dp),
@@ -141,17 +137,20 @@ internal fun FingerprintHome(
             enabled = !checkingRoot,
             onClick = onCheckRoot,
         )
-        ArrowPreference(
-            title = "亮屏锁屏",
-            summary = appearance(Scene.LOCKSCREEN),
-            startAction = { HomeSceneIcon(R.drawable.ic_nav_light) },
-            onClick = { onScene(Scene.LOCKSCREEN) },
+        BasicComponent(
+            title = "总开关",
+            summary = if (state.connected) toggleStatus(config.enabled) else unavailable,
+            startAction = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.Power), null) },
         )
-        ArrowPreference(
-            title = "息屏显示",
-            summary = appearance(Scene.ALWAYS_ON),
-            startAction = { HomeSceneIcon(R.drawable.ic_nav_dark) },
-            onClick = { onScene(Scene.ALWAYS_ON) },
+        BasicComponent(
+            title = "配置复杂度",
+            summary = if (state.connected) config.level.title else unavailable,
+            startAction = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.Settings), null) },
+        )
+        BasicComponent(
+            title = "安全模式",
+            summary = if (state.connected) toggleStatus(state.safeMode) else unavailable,
+            startAction = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus), null) },
         )
     }
     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
@@ -169,10 +168,7 @@ internal fun FingerprintHome(
     }
 }
 
-@Composable
-private fun HomeSceneIcon(resource: Int) {
-    Icon(ImageVector.vectorResource(resource), null)
-}
+private fun toggleStatus(enabled: Boolean): String = if (enabled) "已开启" else "已关闭"
 
 @Composable
 private fun ConnectionCard(connected: Boolean, checking: Boolean) {

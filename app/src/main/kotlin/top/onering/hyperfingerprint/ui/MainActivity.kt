@@ -107,6 +107,8 @@ import top.onering.hyperfingerprint.config.readArtworkMediaType
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ColorPalette
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -474,12 +476,6 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                         checkingRoot = checkingRoot,
                         onCheckRoot = { if (active) requestRoot(restart = false) },
                         onRestartSystemUi = { if (active) requestRoot(restart = true) },
-                        onScene = { target ->
-                            if (active) {
-                                selectedFingerprint = target
-                                selectedPage = Page.FINGERPRINT
-                            }
-                        },
                     )
                 }
             } else if (visiblePage == Page.SETTINGS) {
@@ -1051,9 +1047,16 @@ private fun FingerprintSettings(
         )
         OverlayDropdownPreference(
             title = "配置复杂度",
-            items = listOf("简单", "标准", "详细"),
-            selectedIndex = config.level.ordinal,
-            onSelectedIndexChange = { index -> onChange { it.copy(level = ConfigurationLevel.entries[index]) } },
+            entry = DropdownEntry(
+                items = ConfigurationLevel.entries.map { level ->
+                    DropdownItem(
+                        text = level.title,
+                        summary = level.description,
+                        selected = level == config.level,
+                        onClick = { if (level != config.level) onChange { it.copy(level = level) } },
+                    )
+                },
+            ),
             enabled = enabled,
         )
     }
@@ -1069,10 +1072,24 @@ private val Scene.title: String
         Scene.APP -> "应用"
     }
 
-internal val ArtworkType.title: String
+private val ArtworkType.title: String
     get() = when (this) {
         ArtworkType.SYSTEM -> "系统图标"
         ArtworkType.MOTION -> "动图"
         ArtworkType.IMAGE -> "图片"
         ArtworkType.TEXT -> "文字"
+    }
+
+internal val ConfigurationLevel.title: String
+    get() = when (this) {
+        ConfigurationLevel.SIMPLE -> "简单"
+        ConfigurationLevel.STANDARD -> "标准"
+        ConfigurationLevel.DETAILED -> "详细"
+    }
+
+private val ConfigurationLevel.description: String
+    get() = when (this) {
+        ConfigurationLevel.SIMPLE -> "仅简单指纹配置"
+        ConfigurationLevel.STANDARD -> "更多指纹配置与简单指纹动画配置"
+        ConfigurationLevel.DETAILED -> "全部指纹与指纹动画配置"
     }
