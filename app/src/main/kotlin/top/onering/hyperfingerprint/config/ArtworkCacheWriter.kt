@@ -14,7 +14,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal const val MAX_RENDER_BYTES = 96L * 1024 * 1024
-internal class ArtworkCacheTooLarge : IllegalStateException("渲染缓存超过 96 MB，请减少动图帧数或图标尺寸")
+private const val MAX_RENDER_FRAMES = 900
+private const val MAX_FRAME_PIXELS = 300_000_000L
+internal class ArtworkCacheTooLarge(message: String) : IllegalStateException(message)
 
 internal fun Context.fingerprintReference(scene: Scene, metrics: DisplayMetrics): Float {
     val stock = try {
@@ -35,7 +37,7 @@ internal suspend fun buildArtworkCache(
     scene: Scene,
     artwork: Artwork,
     bytes: ByteArray?,
-    publishFile: (String, File) -> Unit,
+    publishFile: suspend (String, File) -> Unit,
 ): ArtworkCache {
     val coroutine = currentCoroutineContext()
     val metrics = context.resources.displayMetrics
@@ -48,11 +50,22 @@ internal suspend fun buildArtworkCache(
                 ArtworkRaster(artwork, decoder.bitmap, reference, metrics).use { raster ->
                     RandomAccessFile(file, "rw").use { output ->
                         val animation = WebpCache(output)
-                        var duration = decoder.next()
-                        while (duration >= 0) {
+                        var frames = 0
+                        var pixels = 0L
+                        val framePixels = decoder.bitmap.width.toLong() * decoder.bitmap.height + raster.pixelCount
+                        while (true) {
+                            coroutine.ensureActive()
+                            val duration = decoder.next()
+                            if (duration < 0) break
+                            if (++frames > MAX_RENDER_FRAMES) {
+                                throw ArtworkCacheTooLarge("动图超过 $MAX_RENDER_FRAMES 帧，请裁剪后重试")
+                            }
+                            pixels += framePixels
+                            if (pixels > MAX_FRAME_PIXELS) {
+                                throw ArtworkCacheTooLarge("动图处理量过大，请减少帧数或缩小素材和图标")
+                            }
                             coroutine.ensureActive()
                             animation.append(raster.render(decoder.bitmap, artwork), duration)
-                            duration = decoder.next()
                         }
                         animation.finish()
                     }
@@ -134,7 +147,9 @@ private class WebpCache(private val output: RandomAccessFile) {
         output.write(2) // Replace the previous frame, including transparent pixels.
         val chunkSize = frame.writeImageChunk(output)
         val end = output.filePointer
-        if (end > MAX_RENDER_BYTES) throw ArtworkCacheTooLarge()
+        if (end > MAX_RENDER_BYTES) {
+            throw ArtworkCacheTooLarge("渲染缓存超过 96 MB，请减少动图帧数或图标尺寸")
+        }
         output.seek(lengthOffset)
         output.littleEndian(chunkSize + 16, 4)
         output.seek(end)

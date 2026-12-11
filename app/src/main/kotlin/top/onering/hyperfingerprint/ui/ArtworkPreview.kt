@@ -30,8 +30,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -82,7 +84,8 @@ internal fun ArtworkPreview(
         }
     }
     val source = artworkSource(draft, store, connected)
-    val loaded = previewArtwork(artwork, source)
+    val alwaysOn = scene == Scene.ALWAYS_ON
+    val loaded = previewArtwork(draft, source, once = alwaysOn)
     val metrics = context.resources.displayMetrics
     val edge = stock?.edge ?: StockFingerprint.FALLBACK_DP * metrics.density
     var resumed by remember { mutableStateOf(false) }
@@ -91,12 +94,12 @@ internal fun ArtworkPreview(
         onPauseOrDispose { resumed = false }
     }
     val effectSource = artworkSource(effect, store, connected)
-    val effectImage = previewArtwork(effect?.artwork, effectSource)
+    val effectImage = previewArtwork(effect, effectSource, once = false)
     val wallpaper by produceState<LockscreenWallpaper?>(null, context, scene, resumed, density.density) {
         if (scene == Scene.LOCKSCREEN && resumed) value = readLockscreenWallpaper(context)
     }
-    val alwaysOn = scene == Scene.ALWAYS_ON
-    val contour = contourPreview(artwork, source, edge, metrics, alwaysOn, resumed)
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
+    val contour = contourPreview(artwork, source, edge, metrics, alwaysOn, resumed, previewSize)
     val guideColor = if (alwaysOn) Color.White else MiuixTheme.colorScheme.onSurface
     val cardColors = if (alwaysOn) {
         CardDefaults.defaultColors(color = Color.Black, contentColor = guideColor)
@@ -106,7 +109,7 @@ internal fun ArtworkPreview(
     Card(Modifier.fillMaxWidth(), colors = cardColors, insideMargin = PaddingValues(0.dp)) {
         AndroidView(
             factory = { PreviewView(it) },
-            modifier = Modifier.fillMaxWidth().height(240.dp),
+            modifier = Modifier.fillMaxWidth().height(240.dp).onSizeChanged { previewSize = it },
             onReset = null,
             onRelease = { it.release() },
             update = {
@@ -119,12 +122,13 @@ internal fun ArtworkPreview(
 
 @Composable
 private fun artworkSource(draft: Draft?, store: ProfileStore, connected: Boolean): ByteArray? {
+    draft?.staged?.let { return it }
     val artwork = draft?.artwork
-    val source by produceState<ByteArray?>(null, artwork?.type, draft?.staged, artwork?.asset, connected) {
+    val source by produceState<ByteArray?>(null, artwork?.type, artwork?.asset, connected) {
         value = null
         if (artwork?.type != ArtworkType.MOTION && artwork?.type != ArtworkType.IMAGE) return@produceState
         try {
-            value = draft.staged ?: artwork.asset?.let { store.readAsset(it) }
+            value = artwork.asset?.let { store.readAsset(it) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -135,12 +139,16 @@ private fun artworkSource(draft: Draft?, store: ProfileStore, connected: Boolean
 }
 
 @Composable
-private fun previewArtwork(artwork: Artwork?, source: ByteArray?): PreparedArtwork? {
-    val loaded by produceState<PreparedArtwork?>(null, artwork?.type, source) {
+private fun previewArtwork(draft: Draft?, source: ByteArray?, once: Boolean): PreparedArtwork? {
+    val artwork = draft?.artwork
+    val needsFirstFrame = once || !ValueAnimator.areAnimatorsEnabled()
+    val loaded by produceState<PreparedArtwork?>(null, artwork?.type, source, needsFirstFrame) {
         value = null
         if (artwork == null || source == null) return@produceState
         try {
-            value = withContext(Dispatchers.IO) { prepareArtwork(artwork, source) }
+            value = draft.importedPreview?.take() ?: withContext(Dispatchers.IO) {
+                prepareArtwork(artwork, source, needsFirstFrame)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -150,13 +158,20 @@ private fun previewArtwork(artwork: Artwork?, source: ByteArray?): PreparedArtwo
     return loaded
 }
 
+private const val CONTOUR_FRAME_INTERVAL_MS = 50L
+
+private data class ContourFrame(val bitmap: Bitmap, val scale: Float)
+
 @Composable
 private fun contourPreview(
-    artwork: Artwork, source: ByteArray?, reference: Float, metrics: DisplayMetrics, once: Boolean, resumed: Boolean,
-): Bitmap? {
+    artwork: Artwork, source: ByteArray?, reference: Float, metrics: DisplayMetrics,
+    once: Boolean, resumed: Boolean, size: IntSize,
+): ContourFrame? {
     val live by rememberUpdatedState(artwork.copy(offsetX = 0, offsetY = 0, cache = null))
-    val enabled = resumed && artwork.hasContour && artwork.type != ArtworkType.SYSTEM
-    val frame by produceState<Bitmap?>(null, enabled, artwork.type, source, reference, metrics.densityDpi, once) {
+    val scale = previewZoom(size.width, size.height, artwork, reference, metrics.density)
+    val liveScale by rememberUpdatedState(scale)
+    val enabled = resumed && scale > 0f && artwork.hasContour && artwork.type != ArtworkType.SYSTEM
+    val frame by produceState<ContourFrame?>(null, enabled, artwork.type, source, reference, metrics.densityDpi, once) {
         value = null
         if (!enabled || (artwork.type != ArtworkType.TEXT && source == null)) return@produceState
         try {
@@ -166,10 +181,16 @@ private fun contourPreview(
                         NativeFrames(requireNotNull(source)).use { decoder ->
                             var duration = decoder.next()
                             if (ValueAnimator.areAnimatorsEnabled()) {
+                                var frameStart = SystemClock.uptimeMillis()
+                                var nextRender = frameStart
                                 while (isActive && duration >= 0) {
-                                    val started = SystemClock.uptimeMillis()
-                                    value = raster.render(decoder.bitmap, live)
-                                    delay((duration - (SystemClock.uptimeMillis() - started)).coerceAtLeast(1))
+                                    val now = SystemClock.uptimeMillis()
+                                    if (now >= nextRender && liveScale > 0f) {
+                                        value = raster.render(decoder.bitmap, live, liveScale)
+                                        nextRender = now + CONTOUR_FRAME_INTERVAL_MS
+                                    }
+                                    frameStart += duration
+                                    delay((frameStart - SystemClock.uptimeMillis()).coerceAtLeast(1))
                                     duration = decoder.next()
                                     if (duration < 0 && !once) {
                                         decoder.rewind()
@@ -179,12 +200,16 @@ private fun contourPreview(
                             }
                             decoder.rewind()
                             check(decoder.next() >= 0)
-                            snapshotFlow { live }.conflate().collect { value = raster.render(decoder.bitmap, it) }
+                            snapshotFlow { live to liveScale }.conflate().collect { (settings, zoom) ->
+                                if (zoom > 0f) value = raster.render(decoder.bitmap, settings, zoom)
+                            }
                         }
                     } else {
                         val bitmap = source?.let(::decodeArtworkFrame)
                         try {
-                            snapshotFlow { live }.conflate().collect { value = raster.render(bitmap, it) }
+                            snapshotFlow { live to liveScale }.conflate().collect { (settings, zoom) ->
+                                if (zoom > 0f) value = raster.render(bitmap, settings, zoom)
+                            }
                         } finally {
                             bitmap?.recycle()
                         }
@@ -201,25 +226,37 @@ private fun contourPreview(
     return frame.takeIf { enabled }
 }
 
+private fun previewZoom(width: Int, height: Int, artwork: Artwork, reference: Float, density: Float): Float {
+    val inset = (12 * density).roundToInt()
+    val scale = if (artwork.type == ArtworkType.TEXT) Artwork.SCALE_RANGE.last else artwork.scale
+    val border = if (artwork.border.enabled) artwork.border.size else 0
+    val glow = if (artwork.glow.enabled) artwork.glow.size else 0
+    val margin = reference * scale / 200f + (border + glow) * density
+    return minOf(1f, (width / 2f - inset) / (margin + abs(artwork.offsetX) * density),
+        (height / 2f - inset) / (margin + abs(artwork.offsetY) * density))
+}
+
 private class PreviewRaster(private val reference: Float, private val metrics: DisplayMetrics) : AutoCloseable {
     private var geometry: Artwork? = null
+    private var scale = 1f
     private var raster: ArtworkRaster? = null
 
-    fun render(frame: Bitmap?, artwork: Artwork): Bitmap {
+    fun render(frame: Bitmap?, artwork: Artwork, zoom: Float): ContourFrame {
         val layout = artwork.copy(
             opacity = 100,
             color = 0,
             border = artwork.border.withOpacity(if (artwork.border.color ushr 24 != 0) 100 else 0),
             glow = artwork.glow.withOpacity(if (artwork.glow.color ushr 24 != 0) 100 else 0),
         )
-        if (layout != geometry) {
+        if (layout != geometry || zoom != scale) {
             // The View can still be drawing the previous bitmap when the worker renders the next one.
-            val next = ArtworkRaster(artwork, frame, reference, metrics, reuseOutput = false)
+            val next = ArtworkRaster(artwork, frame, reference, metrics, reuseOutput = false, rasterScale = zoom)
             raster?.close()
             raster = next
             geometry = layout
+            scale = zoom
         }
-        return checkNotNull(raster).render(frame, artwork)
+        return ContourFrame(checkNotNull(raster).render(frame, artwork), scale)
     }
 
     override fun close() { raster?.close() }
@@ -229,7 +266,7 @@ private class PreviewView(context: Context) : View(context) {
     private var artwork = Artwork()
     private val text = PreparedArtwork()
     private var image: PreparedArtwork? = null
-    private var contour: Bitmap? = null
+    private var contour: ContourFrame? = null
     private var stock: StockFingerprint? = null
     private var wallpaper: LockscreenWallpaper? = null
     private var once = false
@@ -251,7 +288,7 @@ private class PreviewView(context: Context) : View(context) {
     fun update(
         settings: Artwork,
         prepared: PreparedArtwork?,
-        outlined: Bitmap?,
+        outlined: ContourFrame?,
         system: StockFingerprint?,
         background: LockscreenWallpaper?,
         playOnce: Boolean,
@@ -350,12 +387,7 @@ private class PreviewView(context: Context) : View(context) {
         val content = if (artwork.type == ArtworkType.TEXT) text else image
         val outlined = contour
         val zoom = if (content != null || outlined != null) {
-            val scale = if (artwork.type == ArtworkType.TEXT) Artwork.SCALE_RANGE.last else artwork.scale
-            val border = if (artwork.border.enabled) artwork.border.size else 0
-            val glow = if (artwork.glow.enabled) artwork.glow.size else 0
-            val margin = reference * scale / 200f + (border + glow) * density
-            minOf(1f, (x - inset) / (margin + abs(artwork.offsetX) * density),
-                (y - inset) / (margin + abs(artwork.offsetY) * density))
+            previewZoom(width, height, artwork, reference, density)
         } else 1f
         if (zoom <= 0f) return
         val save = canvas.save()
@@ -366,10 +398,12 @@ private class PreviewView(context: Context) : View(context) {
         if (!effectAboveIcon) drawEffect(canvas, reference, metrics)
         if (content != null || outlined != null) {
             if (outlined != null) {
-                val left = x + artwork.offsetX * density - outlined.width / 2f
-                val top = y + artwork.offsetY * density - outlined.height / 2f
-                stockDestination.set(left, top, left + outlined.width, top + outlined.height)
-                canvas.drawBitmap(outlined, null, stockDestination, contourPaint)
+                val frameWidth = outlined.bitmap.width / outlined.scale
+                val frameHeight = outlined.bitmap.height / outlined.scale
+                val left = x + artwork.offsetX * density - frameWidth / 2f
+                val top = y + artwork.offsetY * density - frameHeight / 2f
+                stockDestination.set(left, top, left + frameWidth, top + frameHeight)
+                canvas.drawBitmap(outlined.bitmap, null, stockDestination, contourPaint)
             } else {
                 val artworkSave = canvas.save()
                 canvas.translate(inset.toFloat(), inset.toFloat())

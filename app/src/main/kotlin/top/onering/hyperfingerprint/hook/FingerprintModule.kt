@@ -3,6 +3,7 @@ package top.onering.hyperfingerprint.hook
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -64,6 +65,12 @@ class FingerprintModule : XposedModule() {
         var pressed: Boolean,
     )
 
+    private data class StockIcons(
+        val density: Int, val normal: StockFingerprint?, val alwaysOn: StockFingerprint?,
+    )
+
+    private class StockRequest(val density: Int)
+
     private data class PressPresentation(val view: View, val artwork: PreparedArtwork, val playback: ArtworkPlayback)
 
     @Volatile private var snapshot = Snapshot()
@@ -77,8 +84,9 @@ class FingerprintModule : XposedModule() {
     @Volatile private var aodPressUntil = 0L
     private var scheduledAodEnd = 0L
     private var keepingAodAcrossWake = false
-    private var referenceDensity = 0
-    private val stockIcons = mutableMapOf<Scene, StockFingerprint?>()
+    @Volatile private var stockIcons: StockIcons? = null
+    private val stockLock = Any()
+    private var stockRequest: StockRequest? = null
     private val frameMatrix = Matrix()
     private var prefs: SharedPreferences? = null
     private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -96,15 +104,15 @@ class FingerprintModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (param.packageName != StockFingerprint.PACKAGE) return
         val classLoader = param.classLoader
-        val safety = try {
+        val context = try {
             val thread = Class.forName("android.app.ActivityThread")
             val current = thread.getMethod("currentActivityThread").invoke(null)
-            current?.let { thread.getMethod("getSystemContext").invoke(it) as? Context }?.let(::SystemUiSafety)
+            current?.let { thread.getMethod("getSystemContext").invoke(it) as? Context }
         } catch (failure: ReflectiveOperationException) {
             log(Log.WARN, TAG, "Unable to access SystemUI exit history", failure)
             null
         }
-        loader.execute { connectProfiles(classLoader, safety) }
+        loader.execute { connectProfiles(classLoader, context) }
     }
 
     override fun onHotReloading(param: HotReloadingParam) = false
@@ -395,20 +403,45 @@ class FingerprintModule : XposedModule() {
 
     private fun stockIcon(resources: Resources, scene: Scene): StockFingerprint? {
         val density = resources.displayMetrics.densityDpi
-        if (referenceDensity != density) {
-            referenceDensity = density
-            stockIcons.clear()
+        val cached = stockIcons
+        if (cached?.density == density) return if (scene == Scene.ALWAYS_ON) cached.alwaysOn else cached.normal
+        requestStockIcons(resources)
+        return null
+    }
+
+    private fun requestStockIcons(resources: Resources) {
+        val density = resources.displayMetrics.densityDpi
+        val request = synchronized(stockLock) {
+            if (stockIcons?.density == density || stockRequest?.density == density) return
+            StockRequest(density).also { stockRequest = it }
         }
-        val iconScene = if (scene == Scene.ALWAYS_ON) Scene.ALWAYS_ON else Scene.LOCKSCREEN
-        if (!stockIcons.containsKey(iconScene)) {
-            val stock = try {
-                StockFingerprint.decode(resources, iconScene)
-            } catch (_: Resources.NotFoundException) {
-                null
+        loader.execute {
+            var loaded: StockIcons? = null
+            try {
+                if (rendererActive && snapshot.config.enabled && resources.displayMetrics.densityDpi == density) {
+                    loaded = StockIcons(density, decodeStock(resources, Scene.LOCKSCREEN),
+                        decodeStock(resources, Scene.ALWAYS_ON))
+                }
+            } finally {
+                val ready = synchronized(stockLock) {
+                    if (stockRequest !== request) false else {
+                        stockRequest = null
+                        if (loaded != null && resources.displayMetrics.densityDpi == density) {
+                            stockIcons = loaded
+                            true
+                        } else false
+                    }
+                }
+                if (ready) activeDrawingView?.get()?.postInvalidate()
             }
-            stockIcons[iconScene] = stock
         }
-        return stockIcons[iconScene]
+    }
+
+    private fun decodeStock(resources: Resources, scene: Scene): StockFingerprint? = try {
+        StockFingerprint.decode(resources, scene)
+    } catch (failure: RuntimeException) {
+        log(Log.WARN, TAG, "Unable to decode the $scene system fingerprint icon", failure)
+        null
     }
 
     private fun presentation(
@@ -485,25 +518,26 @@ class FingerprintModule : XposedModule() {
         present = null
     }
 
-    private fun connectProfiles(classLoader: ClassLoader, safety: SystemUiSafety?) {
+    private fun connectProfiles(classLoader: ClassLoader, context: Context?) {
         if (prefs != null) return
         try {
             val preferences = getRemotePreferences(FingerprintConfig.GROUP)
+            val safety = context?.let(::SystemUiSafety)
             val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                 if (key == FingerprintConfig.KEY || key == PromptPreview.KEY || key == null) {
-                    loader.execute { reloadProfiles(classLoader, safety) }
+                    loader.execute { reloadProfiles(classLoader, safety, context) }
                 }
             }
             prefs = preferences
             listener = observer
             preferences.registerOnSharedPreferenceChangeListener(observer)
-            reloadProfiles(classLoader, safety)
+            reloadProfiles(classLoader, safety, context)
         } catch (failure: Exception) {
             log(Log.WARN, TAG, "Unable to connect LSPosed preferences", failure)
         }
     }
 
-    private fun reloadProfiles(classLoader: ClassLoader, safety: SystemUiSafety?) {
+    private fun reloadProfiles(classLoader: ClassLoader, safety: SystemUiSafety?, context: Context?) {
         try {
             val config = FingerprintConfig.decode(prefs?.getString(FingerprintConfig.KEY, null))
             val automatic = if (config.safeMode || safety == null) false else try {
@@ -583,6 +617,14 @@ class FingerprintModule : XposedModule() {
                 }
             }
             snapshot = Snapshot(config, icons, press, preview)
+            if (config.enabled && stockIcons == null && context != null) {
+                val resources = try {
+                    context.packageManager.getResourcesForApplication(StockFingerprint.PACKAGE)
+                } catch (_: PackageManager.NameNotFoundException) {
+                    null
+                }
+                resources?.let(::requestStockIcons)
+            }
             if (previous.config != config) activeDrawingView?.get()?.postInvalidate()
             if (previous.preview !== preview) editorView?.get()?.postInvalidate()
         } catch (failure: Exception) {

@@ -1,5 +1,6 @@
 package top.onering.hyperfingerprint.ui
 
+import android.animation.ValueAnimator
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Bundle
@@ -81,18 +82,22 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.onering.hyperfingerprint.config.ARTWORK_MIME_TYPES
 import top.onering.hyperfingerprint.config.Artwork
 import top.onering.hyperfingerprint.config.ArtworkCacheTooLarge
+import top.onering.hyperfingerprint.config.ArtworkChanged
 import top.onering.hyperfingerprint.config.ArtworkEffect
 import top.onering.hyperfingerprint.config.ArtworkType
 import top.onering.hyperfingerprint.config.ConfigurationLevel
 import top.onering.hyperfingerprint.config.FingerprintApplication
 import top.onering.hyperfingerprint.config.FingerprintConfig
+import top.onering.hyperfingerprint.config.PreparedArtwork
 import top.onering.hyperfingerprint.config.PressEffect
 import top.onering.hyperfingerprint.config.PressMode
 import top.onering.hyperfingerprint.config.ProfileStore
@@ -100,7 +105,7 @@ import top.onering.hyperfingerprint.config.RootResult
 import top.onering.hyperfingerprint.config.Scene
 import top.onering.hyperfingerprint.config.checkRoot
 import top.onering.hyperfingerprint.config.readArtworkBytes
-import top.onering.hyperfingerprint.config.readArtworkMediaType
+import top.onering.hyperfingerprint.config.importArtwork
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ColorPalette
@@ -197,7 +202,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-internal data class Draft(val artwork: Artwork, val staged: ByteArray? = null) {
+internal class ImportedPreview(private var decoded: PreparedArtwork?) {
+    fun take(): PreparedArtwork? = decoded.also { decoded = null }
+}
+
+internal data class Draft(
+    val artwork: Artwork,
+    val staged: ByteArray? = null,
+    val importedPreview: ImportedPreview? = null,
+) {
     val isReady: Boolean get() = staged != null || artwork.isReady
 
     fun differsFrom(applied: Artwork): Boolean =
@@ -223,6 +236,10 @@ private enum class Page(val title: String, val icon: VariableSymbol) {
     SETTINGS("设置", MiuixIcons.Symbol.AppSettings),
 }
 
+private data class EditTarget(val page: Page, val scene: Scene)
+
+private data class PendingEdit(val job: Job, val cancellable: Boolean, val preview: Boolean)
+
 private val lockScenes = listOf(Scene.ALWAYS_ON, Scene.LOCKSCREEN)
 private val allScenes = lockScenes + Scene.APP
 
@@ -245,7 +262,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     var selectedPage by rememberSaveable { mutableStateOf(Page.HOME) }
     var selectedFingerprint by rememberSaveable { mutableStateOf(Scene.LOCKSCREEN) }
     var selectedAnimation by rememberSaveable { mutableStateOf(Scene.LOCKSCREEN) }
-    var busy by remember { mutableStateOf(false) }
+    val pending = remember { mutableStateMapOf<EditTarget?, PendingEdit>() }
     var checkingRoot by remember { mutableStateOf(false) }
     var rootResult by rememberSaveable { mutableStateOf<RootResult?>(null) }
     var pickingScene by rememberSaveable { mutableStateOf(Scene.LOCKSCREEN) }
@@ -271,14 +288,16 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         if (config.level == ConfigurationLevel.STANDARD && it == Scene.LOCKSCREEN) "亮屏与应用" else it.title
     }
     val syncingPress = page == Page.ANIMATION
-    val syncTargets = if (syncingPress) allScenes - animationScene else fingerprintScenes - fingerprintScene
+    val syncTargets = (if (syncingPress) allScenes - animationScene else fingerprintScenes - fingerprintScene)
+        .filter { EditTarget(page, it) !in pending }
+    val previewPending = pending.values.any { it.preview }
     fun syncLabel(scene: Scene) = if (syncingPress) scene.title else fingerprintLabel(scene)
 
     val changedDraft = drafts[fingerprintScene]?.takeIf { it.differsFrom(config.artwork(fingerprintScene)) }
     val changedPress = pressDrafts[animationScene]?.takeIf { it.differsFrom(config.pressEffect(animationScene)) }
-    val canApply = state.connected && !busy && when (page) {
-        Page.FINGERPRINT -> changedDraft?.isReady == true
-        Page.ANIMATION -> changedPress?.isReady == true
+    val canApply = state.connected && when (page) {
+        Page.FINGERPRINT -> EditTarget(page, fingerprintScene) !in pending && changedDraft?.isReady == true
+        Page.ANIMATION -> EditTarget(page, animationScene) !in pending && changedPress?.isReady == true
         else -> false
     }
     val scheme = MiuixTheme.colorScheme
@@ -309,28 +328,38 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         }
     }
 
-    fun submit(error: String, action: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        scopes.launch {
+    fun submit(
+        error: String,
+        target: EditTarget? = null,
+        cancellable: Boolean = false,
+        preview: Boolean = false,
+        action: suspend () -> Unit,
+    ) {
+        if (target in pending || (preview && pending.values.any { it.preview })) return
+        val job = scopes.launch(start = CoroutineStart.LAZY) {
             try {
                 action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (tooLarge: ArtworkCacheTooLarge) {
                 notice(checkNotNull(tooLarge.message))
+            } catch (changed: ArtworkChanged) {
+                notice(checkNotNull(changed.message))
             } catch (_: Exception) {
                 notice(error)
-            } finally {
-                busy = false
             }
         }
+        pending[target] = PendingEdit(job, cancellable, preview)
+        job.invokeOnCompletion {
+            scopes.launch { if (pending[target]?.job === job) pending.remove(target) }
+        }
+        job.start()
     }
 
     fun applyDraft(scene: Scene) {
         if (page != Page.FINGERPRINT || fingerprintScene != scene || !state.connected) return
         val draft = drafts[scene]?.takeIf { it.isReady && it.differsFrom(state.config.artwork(scene)) } ?: return
-        submit("应用失败，请检查素材和 LSPosed 连接") {
+        submit("应用失败，请检查素材和 LSPosed 连接", EditTarget(Page.FINGERPRINT, scene), cancellable = true) {
             if (draft.artwork.type != ArtworkType.SYSTEM) notice("正在后台生成图标缓存")
             store.save(scene, draft.artwork, draft.staged)
             drafts.remove(scene)
@@ -342,7 +371,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         if (page != Page.ANIMATION || animationScene != scene || !state.connected) return
         val draft = changedPress?.takeIf { it.isReady } ?: return
         val previous = config.pressEffect(scene).artwork
-        submit("应用失败，请检查素材和 LSPosed 连接") {
+        submit("应用失败，请检查素材和 LSPosed 连接", EditTarget(Page.ANIMATION, scene), cancellable = true) {
             if (draft.mode == PressMode.CUSTOM && (previous.cache == null || draft.media.differsFrom(previous))) {
                 notice("正在后台生成动效缓存")
             }
@@ -358,20 +387,22 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     }
 
     fun syncTo(target: Scene) {
-        submit("无法同步素材") {
+        submit("无法同步素材", EditTarget(page, target)) {
             val needsApply = if (syncingPress) {
                 val draft = pressDrafts[animationScene] ?: PressDraft(config.pressEffect(animationScene))
                 val applied = config.pressEffect(target)
                 val media = if (draft.mode == PressMode.CUSTOM) copyMedia(draft.media) else Draft(applied.artwork)
                 val copied = draft.copy(media = media)
                 pressDrafts[target] = copied
-                selectedAnimation = target
+                if (selectedPage == Page.ANIMATION && selectedAnimation == animationScene) selectedAnimation = target
                 copied.differsFrom(applied)
             } else {
                 val draft = drafts[fingerprintScene] ?: Draft(config.artwork(fingerprintScene))
                 val copied = copyMedia(draft)
                 drafts[target] = copied
-                selectedFingerprint = target
+                if (selectedPage == Page.FINGERPRINT && config.iconSource(selectedFingerprint) == fingerprintScene) {
+                    selectedFingerprint = target
+                }
                 copied.differsFrom(config.artwork(target))
             }
             if (needsApply) notice("已复制，点右下角的勾生效")
@@ -384,13 +415,15 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         val isPress = pickingAnimation
         val press = pressDrafts[target] ?: PressDraft(state.config.pressEffect(target))
         val previous = if (isPress) press.media else drafts[target] ?: Draft(state.config.artwork(target))
-        submit("无法读取素材，请检查格式和大小") {
+        val editTarget = EditTarget(if (isPress) Page.ANIMATION else Page.FINGERPRINT, target)
+        val needsFirstFrame = (!isPress && target == Scene.ALWAYS_ON) || !ValueAnimator.areAnimatorsEnabled()
+        submit("无法读取素材，请检查格式和大小", editTarget) {
             val imported = withContext(Dispatchers.IO) {
                 val bytes = checkNotNull(context.contentResolver.openInputStream(uri))
                     .use { it.readArtworkBytes() }
-                val mediaType = readArtworkMediaType(bytes)
+                val (mediaType, decoded) = importArtwork(bytes, needsFirstFrame)
                 val artwork = previous.artwork.copy(type = mediaType, asset = null, cache = null)
-                Draft(artwork, bytes)
+                Draft(artwork, bytes, ImportedPreview(decoded))
             }
             if (isPress) pressDrafts[target] = press.copy(media = imported)
             else drafts[target] = imported
@@ -405,7 +438,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
             GlassNavigationBar(
                 items = navigationItems,
                 selectedIndex = pages.indexOf(page),
-                onSelect = { if (!busy) selectedPage = pages[it] },
+                onSelect = { selectedPage = pages[it] },
                 backdrop = backdrop,
                 modifier = Modifier.imePadding().navigationBarsPadding()
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
@@ -513,7 +546,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     config,
                     safeMode = state.safeMode,
                     connected = state.connected,
-                    busy = busy || !active,
+                    busy = null in pending || !active,
                     active = active,
                     bottomClearance = bottomClearance,
                     onChange = { change -> submit("无法保存设置") { store.updateConfig(change) } },
@@ -523,21 +556,28 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 val scene = animationScene
                 val applied = config.pressEffect(scene)
                 val draft = pressDrafts[scene] ?: PressDraft(applied)
-                val enabled = active && !busy
+                val target = EditTarget(Page.ANIMATION, scene)
+                val operation = pending[target]
+                val enabled = active && operation == null
                 val artwork = config.artwork(config.iconSource(scene))
                 FingerprintPageLayout(
                     visiblePage,
                     bottomClearance,
                     actions = {
-                        PromptPreviewButton(enabled && config.enabled && !state.safeMode && state.connected && draft.isReady) {
-                            submit("无法打开动效预览") {
+                        EditorPreviewAction(
+                            operation,
+                            enabled && !previewPending && config.enabled && !state.safeMode && state.connected && draft.isReady,
+                        ) {
+                            submit("无法打开动效预览", target, cancellable = true, preview = true) {
                                 val staged = draft.media.staged.takeIf { draft.mode == PressMode.CUSTOM }
                                 val id = store.beginPressPreview(scene, shared = !detailed, draft.toEffect(), staged)
-                                openPreview(id, if (detailed) "${scene.title}动效预览" else "指纹动效预览")
+                                if (selectedPage == Page.ANIMATION && (!detailed || selectedAnimation == scene)) {
+                                    openPreview(id, if (detailed) "${scene.title}动效预览" else "指纹动效预览")
+                                } else store.endPreview(id)
                             }
                         }
                     },
-                    categories = { if (detailed) SceneTabs(allScenes, scene, enabled = enabled) { selectedAnimation = it } },
+                    categories = { if (detailed) SceneTabs(allScenes, scene, enabled = active) { selectedAnimation = it } },
                     scene = scene,
                     preview = {
                         val effect = draft.media.takeIf { draft.mode == PressMode.CUSTOM && it.isReady }
@@ -606,10 +646,10 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     val default = PressEffect.defaultFor(scene)
                     EditorActions(
                         onSync = if (detailed) ({ choosingSync = true }) else null,
-                        syncEnabled = enabled && draft.isReady,
+                        syncEnabled = enabled && syncTargets.isNotEmpty() && draft.isReady,
                         resetEnabled = enabled && (applied != default || draft.toEffect() != default || draft.media.staged != null),
                         onReset = {
-                            submit("无法恢复默认动效") {
+                            submit("无法恢复默认动效", target) {
                                 if (applied != default) store.resetPressEffect(scene)
                                 pressDrafts.remove(scene)
                                 notice("已恢复默认动效")
@@ -621,20 +661,25 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 val scene = fingerprintScene
                 val applied = state.config.artwork(scene)
                 val draft = drafts[scene] ?: Draft(applied)
-                val canPreview = active && config.enabled && !state.safeMode && state.connected && !busy && draft.isReady
+                val target = EditTarget(Page.FINGERPRINT, scene)
+                val operation = pending[target]
+                val enabled = active && operation == null
+                val canPreview = enabled && !previewPending && config.enabled && !state.safeMode && state.connected && draft.isReady
                 FingerprintPageLayout(
                     visiblePage,
                     bottomClearance,
                     actions = {
-                        PromptPreviewButton(canPreview) {
-                            submit("无法打开指纹预览") {
+                        EditorPreviewAction(operation, canPreview) {
+                            submit("无法打开指纹预览", target, cancellable = true, preview = true) {
                                 val id = store.beginPreview(scene, draft.artwork, draft.staged)
-                                openPreview(id, if (simple) "指纹预览" else "${fingerprintLabel(scene)}指纹预览")
+                                if (selectedPage == Page.FINGERPRINT && config.iconSource(selectedFingerprint) == scene) {
+                                    openPreview(id, if (simple) "指纹预览" else "${fingerprintLabel(scene)}指纹预览")
+                                } else store.endPreview(id)
                             }
                         }
                     },
                     categories = {
-                        if (!simple) SceneTabs(fingerprintScenes, scene, fingerprintLabel, active && !busy) {
+                        if (!simple) SceneTabs(fingerprintScenes, scene, fingerprintLabel, active) {
                             selectedFingerprint = it
                         }
                     },
@@ -645,7 +690,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     ArtworkControls(
                         draft,
                         backdrop = backdrop,
-                        enabled = active && !busy,
+                        enabled = enabled,
                         onType = { type ->
                             val edited = if (type == ArtworkType.SYSTEM) Artwork()
                             else draft.artwork.copy(type = type, asset = null, cache = null)
@@ -660,11 +705,11 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     )
                     EditorActions(
                         onSync = if (!simple) ({ choosingSync = true }) else null,
-                        syncEnabled = active && !busy && draft.isReady,
-                        resetEnabled = active && !busy &&
+                        syncEnabled = enabled && syncTargets.isNotEmpty() && draft.isReady,
+                        resetEnabled = enabled &&
                             (draft.artwork.type != ArtworkType.SYSTEM || applied.type != ArtworkType.SYSTEM),
                         onReset = {
-                            submit("无法恢复默认样式") {
+                            submit("无法恢复默认样式", target) {
                                 if (applied.type != ArtworkType.SYSTEM) store.save(scene, Artwork(), null)
                                 drafts.remove(scene)
                                 notice("已恢复系统图标")
@@ -724,6 +769,15 @@ private fun SceneTabs(
         cornerRadius = 22.dp,
         itemSpacing = 0.dp,
     )
+}
+
+@Composable
+private fun EditorPreviewAction(operation: PendingEdit?, enabled: Boolean, onPreview: () -> Unit) {
+    if (operation?.cancellable == true) {
+        TextButton("取消", onClick = { operation.job.cancel() }, enabled = !operation.job.isCancelled)
+    } else {
+        PromptPreviewButton(enabled, onPreview)
+    }
 }
 
 @Composable

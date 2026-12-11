@@ -150,34 +150,35 @@ private fun ImageDecoder.ImageInfo.mediaType(): ArtworkType? = when {
     else -> null
 }
 
-internal fun readArtworkMediaType(bytes: ByteArray): ArtworkType {
-    var type: ArtworkType? = null
-    ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-        type = requireNotNull(info.mediaType()) { "请选择 PNG、JPG、GIF 或 WebP 素材" }
-        resize(decoder, info)
-    }
-    return checkNotNull(type)
-}
+internal fun importArtwork(bytes: ByteArray, needsFirstFrame: Boolean): Pair<ArtworkType, PreparedArtwork> =
+    decodeMedia(bytes, expectedType = null, needsFirstFrame)
 
-fun prepareArtwork(settings: Artwork, bytes: ByteArray? = null): PreparedArtwork? {
+fun prepareArtwork(settings: Artwork, bytes: ByteArray? = null, needsFirstFrame: Boolean = true): PreparedArtwork? {
     if (settings.type == ArtworkType.SYSTEM) return null
     if (settings.type == ArtworkType.TEXT) {
         return if (settings.text.isBlank()) null else PreparedArtwork()
     }
-    requireNotNull(bytes)
+    return decodeMedia(requireNotNull(bytes), settings.type, needsFirstFrame).second
+}
+
+private fun decodeMedia(
+    bytes: ByteArray, expectedType: ArtworkType?, needsFirstFrame: Boolean,
+): Pair<ArtworkType, PreparedArtwork> {
     val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-    val animated = settings.type == ArtworkType.MOTION
+    var type: ArtworkType? = null
     val drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-        require(info.mediaType() == settings.type) {
-            if (animated) "请选择 GIF 或动态 WebP" else "请选择 PNG、JPG 或静态 WebP"
+        val detected = requireNotNull(info.mediaType()) { "请选择 PNG、JPG、GIF 或 WebP 素材" }
+        require(expectedType == null || detected == expectedType) {
+            if (expectedType == ArtworkType.MOTION) "请选择 GIF 或动态 WebP" else "请选择 PNG、JPG 或静态 WebP"
         }
+        type = detected
         resize(decoder, info)
     }
-    val first = if (animated) ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+    val first = if (needsFirstFrame && type == ArtworkType.MOTION) ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         resize(decoder, info)
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     } else null
-    return PreparedArtwork(drawable, first)
+    return checkNotNull(type) to PreparedArtwork(drawable, first)
 }
 
 private fun resize(decoder: ImageDecoder, info: ImageDecoder.ImageInfo) {

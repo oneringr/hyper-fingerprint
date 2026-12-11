@@ -22,20 +22,24 @@ internal class ArtworkRaster(
     reference: Float,
     metrics: DisplayMetrics,
     reuseOutput: Boolean = true,
+    rasterScale: Float = 1f,
 ) : AutoCloseable {
     private val density = metrics.density
     private val border = if (artwork.border.enabled && artwork.border.color ushr 24 != 0)
-        artwork.border.size * density else 0f
+        artwork.border.size * density * rasterScale else 0f
     private val glow = if (artwork.glow.enabled && artwork.glow.color ushr 24 != 0)
-        artwork.glow.size * density else 0f
+        artwork.glow.size * density * rasterScale else 0f
     private val padding = if (artwork.hasContour) ceil(border + glow).toInt() + 2 else 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val imageBounds: Rect
-    private val sourceBitmap: Bitmap
-    private val sourceCanvas: Canvas
+    private val width: Int
+    private val height: Int
+    val pixelCount: Long get() = width.toLong() * height
+    private val sourceBitmap: Bitmap?
+    private val sourceCanvas: Canvas?
     private val outputBuffer: Bitmap?
     private val outputCanvas: Canvas?
-    private val pixels: IntArray
+    private val pixels: IntArray?
     private val distances: ContourDistance?
 
     init {
@@ -60,33 +64,40 @@ internal class ArtworkRaster(
             width = ceil(halfWidth * 2).toInt().coerceAtLeast(1) + 2
             height = ceil(font.descent - font.ascent).toInt().coerceAtLeast(1) + 2
         }
-        imageBounds = Rect(padding, padding, width + padding, height + padding)
-        sourceBitmap = Bitmap.createBitmap(width + 2 * padding, height + 2 * padding, Bitmap.Config.ARGB_8888)
-        sourceCanvas = Canvas(sourceBitmap)
+        val contentWidth = (width * rasterScale).roundToInt().coerceAtLeast(1)
+        val contentHeight = (height * rasterScale).roundToInt().coerceAtLeast(1)
+        if (source == null) paint.textSize *= rasterScale
+        this.width = contentWidth + 2 * padding
+        this.height = contentHeight + 2 * padding
+        imageBounds = Rect(padding, padding, contentWidth + padding, contentHeight + padding)
+        sourceBitmap = if (artwork.hasContour) newOutput() else null
+        sourceCanvas = sourceBitmap?.let(::Canvas)
         outputBuffer = if (reuseOutput) newOutput() else null
         outputCanvas = outputBuffer?.let(::Canvas)
-        pixels = IntArray(sourceBitmap.width * sourceBitmap.height)
-        distances = if (artwork.hasContour) ContourDistance(sourceBitmap.width, sourceBitmap.height) else null
+        pixels = sourceBitmap?.let { IntArray(this.width * this.height) }
+        distances = sourceBitmap?.let { ContourDistance(this.width, this.height) }
     }
 
     private fun newOutput() =
-        Bitmap.createBitmap(sourceBitmap.width, sourceBitmap.height, Bitmap.Config.ARGB_8888)
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
 
     fun render(frame: Bitmap?, artwork: Artwork): Bitmap {
         val result = outputBuffer ?: newOutput()
-        sourceBitmap.eraseColor(Color.TRANSPARENT)
-        if (frame != null) {
-            paint.alpha = 255
-            sourceCanvas.drawBitmap(frame, null, imageBounds, paint)
-        } else {
-            paint.color = artwork.color or 0xFF000000.toInt()
-            val font = paint.fontMetrics
-            sourceCanvas.drawText(artwork.text, result.width / 2f,
-                (result.height - font.ascent - font.descent) / 2f, paint)
+        val canvas = outputCanvas ?: Canvas(result)
+        val baseAlpha = if (frame == null) artwork.color ushr 24 else 255
+        val alpha = (baseAlpha * artwork.opacity.toAlpha() + 127) / 255
+        val source = sourceBitmap
+        val field = distances
+        if (source == null || field == null) {
+            result.eraseColor(Color.TRANSPARENT)
+            drawContent(canvas, frame, artwork, alpha)
+            return result
         }
 
-        val field = distances
-        if (field != null && hasTransparentBackground()) {
+        source.eraseColor(Color.TRANSPARENT)
+        drawContent(checkNotNull(sourceCanvas), frame, artwork, 255)
+        val pixels = checkNotNull(pixels)
+        if (hasTransparentBackground(source, pixels)) {
             field.measure(pixels)
             for (i in pixels.indices) {
                 val coverage = 1f - (pixels[i] ushr 24) / 255f
@@ -106,15 +117,25 @@ internal class ArtworkRaster(
         } else {
             result.eraseColor(Color.TRANSPARENT)
         }
-        val baseAlpha = if (frame == null) artwork.color ushr 24 else 255
-        paint.alpha = (baseAlpha * artwork.opacity.toAlpha() + 127) / 255
-        (outputCanvas ?: Canvas(result)).drawBitmap(sourceBitmap, 0f, 0f, paint)
+        paint.alpha = alpha
+        canvas.drawBitmap(source, 0f, 0f, paint)
         return result
     }
 
-    private fun hasTransparentBackground(): Boolean {
-        val width = sourceBitmap.width
-        sourceBitmap.getPixels(pixels, 0, width, 0, 0, width, sourceBitmap.height)
+    private fun drawContent(canvas: Canvas, frame: Bitmap?, artwork: Artwork, alpha: Int) {
+        if (frame != null) {
+            paint.alpha = alpha
+            canvas.drawBitmap(frame, null, imageBounds, paint)
+        } else {
+            paint.color = artwork.color or 0xFF000000.toInt()
+            paint.alpha = alpha
+            val font = paint.fontMetrics
+            canvas.drawText(artwork.text, width / 2f, (height - font.ascent - font.descent) / 2f, paint)
+        }
+    }
+
+    private fun hasTransparentBackground(source: Bitmap, pixels: IntArray): Boolean {
+        source.getPixels(pixels, 0, width, 0, 0, width, height)
         // Padded transparency alone would put a rectangle around an opaque photograph.
         for (y in imageBounds.top until imageBounds.bottom) {
             for (x in imageBounds.left until imageBounds.right) {
@@ -125,7 +146,7 @@ internal class ArtworkRaster(
     }
 
     override fun close() {
-        sourceBitmap.recycle()
+        sourceBitmap?.recycle()
         outputBuffer?.recycle()
     }
 
