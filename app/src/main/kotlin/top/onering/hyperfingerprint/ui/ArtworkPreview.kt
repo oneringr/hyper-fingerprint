@@ -63,7 +63,8 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun ArtworkPreview(
-    draft: Draft, scene: Scene, store: ProfileStore, connected: Boolean, effect: Draft? = null, showGuide: Boolean = true,
+    draft: Draft, scene: Scene, store: ProfileStore, connected: Boolean,
+    effect: Draft? = null, effectAboveIcon: Boolean = false, showGuide: Boolean = true,
 ) {
     val artwork = draft.artwork
     val context = LocalContext.current
@@ -110,7 +111,7 @@ internal fun ArtworkPreview(
             onRelease = { it.release() },
             update = {
                 it.update(artwork, loaded, contour, stock, wallpaper, alwaysOn, guideColor.toArgb(), showGuide)
-                it.updateEffect(effect?.artwork, effectImage.takeIf { resumed })
+                it.updateEffect(effect?.artwork, effectImage.takeIf { resumed }, effectAboveIcon)
             },
         )
     }
@@ -236,6 +237,7 @@ private class PreviewView(context: Context) : View(context) {
     private var effectArtwork: Artwork? = null
     private var effectImage: PreparedArtwork? = null
     private var effectPlayback: ArtworkPlayback? = null
+    private var effectAboveIcon = false
     private var showGuide = true
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val stockPaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -284,8 +286,9 @@ private class PreviewView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun updateEffect(settings: Artwork?, prepared: PreparedArtwork?) {
+    fun updateEffect(settings: Artwork?, prepared: PreparedArtwork?, aboveIcon: Boolean) {
         effectArtwork = settings
+        effectAboveIcon = aboveIcon
         if (effectImage === prepared) return
         effectPlayback?.close()
         effectImage = prepared
@@ -360,9 +363,7 @@ private class PreviewView(context: Context) : View(context) {
         if (wallpaper != null) {
             canvas.drawRect(x - x / zoom, y - y / zoom, x + x / zoom, y + y / zoom, wallpaperPaint)
         }
-        effectArtwork?.let {
-            effectImage?.draw(canvas, it, width, height, reference, metrics, effectPlayback?.frozen == true)
-        }
+        if (!effectAboveIcon) drawEffect(canvas, reference, metrics)
         if (content != null || outlined != null) {
             if (outlined != null) {
                 val left = x + artwork.offsetX * density - outlined.width / 2f
@@ -391,7 +392,13 @@ private class PreviewView(context: Context) : View(context) {
                 }
             }
         }
+        if (effectAboveIcon) drawEffect(canvas, reference, metrics)
         if (showGuide) guides.draw(canvas, x, y, reference, originalColor)
         canvas.restoreToCount(save)
+    }
+
+    private fun drawEffect(canvas: Canvas, reference: Float, metrics: DisplayMetrics) {
+        val settings = effectArtwork ?: return
+        effectImage?.draw(canvas, settings, width, height, reference, metrics, effectPlayback?.frozen == true)
     }
 }

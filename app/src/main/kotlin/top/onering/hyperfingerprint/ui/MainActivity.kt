@@ -204,15 +204,16 @@ internal data class Draft(val artwork: Artwork, val staged: ByteArray? = null) {
         staged != null || artwork.copy(cache = null) != applied.copy(cache = null)
 }
 
-private data class PressDraft(val mode: PressMode, val media: Draft) {
-    constructor(effect: PressEffect) : this(effect.mode, Draft(effect.artwork))
+private data class PressDraft(val mode: PressMode, val media: Draft, val aboveIcon: Boolean) {
+    constructor(effect: PressEffect) : this(effect.mode, Draft(effect.artwork), effect.aboveIcon)
 
     val isReady: Boolean get() = mode != PressMode.CUSTOM || media.isReady
 
     fun differsFrom(applied: PressEffect) =
-        mode != applied.mode || (mode == PressMode.CUSTOM && media.differsFrom(applied.artwork))
+        mode != applied.mode || aboveIcon != applied.aboveIcon ||
+            (mode == PressMode.CUSTOM && media.differsFrom(applied.artwork))
 
-    fun toEffect() = PressEffect(mode, media.artwork)
+    fun toEffect() = PressEffect(mode, media.artwork, aboveIcon)
 }
 
 private enum class Page(val title: String, val icon: Int) {
@@ -333,8 +334,11 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     fun applyPressDraft(scene: Scene) {
         if (page != Page.ANIMATION || animationScene != scene || !state.connected) return
         val draft = changedPress?.takeIf { it.isReady } ?: return
+        val previous = config.pressEffect(scene).artwork
         submit("应用失败，请检查素材和 LSPosed 连接") {
-            if (draft.mode == PressMode.CUSTOM) notice("正在后台生成动效缓存")
+            if (draft.mode == PressMode.CUSTOM && (previous.cache == null || draft.media.differsFrom(previous))) {
+                notice("正在后台生成动效缓存")
+            }
             store.savePressEffect(scene, draft.toEffect(), draft.media.staged.takeIf { draft.mode == PressMode.CUSTOM })
             pressDrafts.remove(scene)
             notice(if (detailed) "已应用到${scene.title}" else "已应用")
@@ -510,7 +514,10 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     scene = scene,
                     preview = {
                         val effect = draft.media.takeIf { draft.mode == PressMode.CUSTOM && it.isReady }
-                        ArtworkPreview(Draft(artwork), scene, store, state.connected, effect = effect, showGuide = false)
+                        ArtworkPreview(
+                            Draft(artwork), scene, store, state.connected,
+                            effect = effect, effectAboveIcon = draft.aboveIcon, showGuide = false,
+                        )
                     },
                 ) {
                     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -521,6 +528,15 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                             enabled = enabled,
                             onSelectedIndexChange = { pressDrafts[scene] = draft.copy(mode = PressMode.entries[it]) },
                         )
+                        if (draft.mode != PressMode.OFF) {
+                            OverlayDropdownPreference(
+                                title = "动效图层",
+                                items = listOf("图标下方", "图标上方"),
+                                selectedIndex = if (draft.aboveIcon) 1 else 0,
+                                enabled = enabled,
+                                onSelectedIndexChange = { pressDrafts[scene] = draft.copy(aboveIcon = it == 1) },
+                            )
+                        }
                         if (draft.mode == PressMode.CUSTOM) {
                             Column(
                                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),

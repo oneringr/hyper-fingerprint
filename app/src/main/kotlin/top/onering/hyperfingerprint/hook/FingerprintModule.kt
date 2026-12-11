@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
 class FingerprintModule : XposedModule() {
     private data class Rendered(val settings: Artwork, val artwork: PreparedArtwork)
 
-    private data class PressLayer(val mode: PressMode, val rendered: Rendered? = null)
+    private data class PressLayer(val mode: PressMode, val rendered: Rendered? = null, val aboveIcon: Boolean = false)
 
     private data class RenderedPreview(val spec: PromptPreview, val rendered: Rendered?, val press: PressLayer?)
 
@@ -309,7 +309,12 @@ class FingerprintModule : XposedModule() {
             }
             if (effect == null) endPress(view)
             val showSceneStock = preview != null && scene != Scene.APP && rendered == null
-            if (rendered == null && effect == null && !suppressNative && !showSceneStock) return@intercept chain.proceed()
+            val systemFrame = stockBitmap.takeIf { nativeAnimation && !suppressNative }
+            val effectAboveIcon = layer.aboveIcon || !current.config.managesPress
+            val reorderSystem = systemFrame != null && !effectAboveIcon && (target != Scene.APP || callingPackage != null)
+            if (rendered == null && effect == null && !suppressNative && !showSceneStock && !reorderSystem) {
+                return@intercept chain.proceed()
+            }
             val nativeBackground = (background.get(view) as? Bitmap)?.takeUnless { it.isRecycled }
             val system = stockIcon(view.resources, scene)
             val reference = system?.edge ?: (if (nativeAnimation) nativeBackground else stockBitmap)
@@ -317,16 +322,18 @@ class FingerprintModule : XposedModule() {
                 ?: minOf(iconWidth.getInt(null), iconHeight.getInt(null)).toFloat()
             val canvas = chain.args[0] as Canvas
             val metrics = view.resources.displayMetrics
+            fun drawEffect() {
+                if (effect != null) {
+                    val playback = pressPlayback(view, scene, effect, preview != null)
+                    effect.artwork.draw(canvas, effect.settings, view.width, view.height, reference, metrics,
+                        freeze = playback?.frozen == true)
+                } else if (systemFrame != null) {
+                    drawNativeBitmap(view, canvas, systemFrame, frameScale.getFloat(view))
+                }
+            }
+
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-            if (effect != null) {
-                val playback = pressPlayback(view, scene, effect, preview != null)
-                effect.artwork.draw(canvas, effect.settings, view.width, view.height, reference, metrics,
-                    freeze = playback?.frozen == true)
-            }
-            val systemFrame = stockBitmap.takeIf { nativeAnimation && !suppressNative }
-            if (systemFrame != null && current.config.managesPress) {
-                drawNativeBitmap(view, canvas, systemFrame, frameScale.getFloat(view))
-            }
+            if (!effectAboveIcon) drawEffect()
             if (rendered != null) {
                 val session = presentation(
                     view, target, rendered, preview?.spec, reference, pressed || (nativeAnimation && !suppressNative),
@@ -339,14 +346,12 @@ class FingerprintModule : XposedModule() {
                     else idle ?: nativeBackground ?: system?.bitmap
                 if (base != null) drawNativeBitmap(view, canvas, base, 1f)
             } else if (stockBitmap != null) {
-                // The original onDraw clears the canvas. Draw its idle layers over the effect here.
+                // The original onDraw clears the canvas. Draw its icon layers here.
                 val scale = frameScale.getFloat(view)
                 if (nativeBackground != null) drawNativeBitmap(view, canvas, nativeBackground, scale)
-                drawNativeBitmap(view, canvas, stockBitmap, scale)
+                if (systemFrame == null) drawNativeBitmap(view, canvas, stockBitmap, scale)
             }
-            if (systemFrame != null && !current.config.managesPress) {
-                drawNativeBitmap(view, canvas, systemFrame, frameScale.getFloat(view))
-            }
+            if (effectAboveIcon) drawEffect()
             null
         }
         releaseArtwork = { view ->
@@ -550,13 +555,15 @@ class FingerprintModule : XposedModule() {
             } else emptyMap()
             val press = if (config.managesPress) {
                 val settings = Scene.entries.associateWith(config::activePress)
-                val prepared = settings.values.toSet().associateWith { effect ->
+                val mediaSettings = settings.entries.associateBy { (_, effect) -> effect.mode to effect.artwork }
+                val prepared = mediaSettings.mapValues { (_, entry) ->
+                    val (scene, effect) = entry
                     val existing = previous.press.values.firstOrNull {
                         it.mode == effect.mode && it.rendered?.settings == effect.artwork
-                    } ?: previous.press[settings.entries.first { it.value == effect }.key]
+                    } ?: previous.press[scene]
                     preparePress(effect, existing)
                 }
-                settings.mapValues { (_, effect) -> prepared.getValue(effect) }
+                settings.mapValues { (_, effect) -> prepared.getValue(effect.mode to effect.artwork).withOrder(effect.aboveIcon) }
             } else emptyMap()
             if (config.managesPress) {
                 if (pressHook == null) pressHook = installPressHook?.invoke()
@@ -583,12 +590,17 @@ class FingerprintModule : XposedModule() {
         }
     }
 
-    private fun preparePress(effect: PressEffect, previous: PressLayer?): PressLayer = when (effect.mode) {
-        PressMode.SYSTEM -> SYSTEM_PRESS
-        PressMode.OFF -> NO_PRESS
-        PressMode.CUSTOM -> prepare(effect.artwork, previous?.rendered, cacheOnly = true)
-            ?.takeIf { (it.artwork.animation != null) == (effect.artwork.type == ArtworkType.MOTION) }
-            ?.let { PressLayer(PressMode.CUSTOM, it) } ?: SYSTEM_PRESS
+    private fun PressLayer.withOrder(above: Boolean) = if (aboveIcon == above) this else copy(aboveIcon = above)
+
+    private fun preparePress(effect: PressEffect, previous: PressLayer?): PressLayer {
+        val layer = when (effect.mode) {
+            PressMode.SYSTEM -> SYSTEM_PRESS
+            PressMode.OFF -> NO_PRESS
+            PressMode.CUSTOM -> prepare(effect.artwork, previous?.rendered, cacheOnly = true)
+                ?.takeIf { (it.artwork.animation != null) == (effect.artwork.type == ArtworkType.MOTION) }
+                ?.let { PressLayer(PressMode.CUSTOM, it) } ?: SYSTEM_PRESS
+        }
+        return layer.withOrder(effect.aboveIcon)
     }
 
     private fun prepare(artwork: Artwork, previous: Rendered?, cacheOnly: Boolean = false): Rendered? {

@@ -17,17 +17,22 @@ enum class ConfigurationLevel { SIMPLE, STANDARD, DETAILED }
 data class PressEffect(
     val mode: PressMode = PressMode.SYSTEM,
     val artwork: Artwork = Artwork(type = ArtworkType.MOTION, scale = 250),
+    val aboveIcon: Boolean = false,
 ) {
-    internal fun encode() = JSONObject().put("mode", mode.name).put("artwork", artwork.encode())
+    internal fun encode() = JSONObject()
+        .put("mode", mode.name)
+        .put("artwork", artwork.encode())
+        .put("aboveIcon", aboveIcon)
 
     companion object {
         internal fun read(json: JSONObject?): PressEffect {
             if (json == null) return PressEffect()
             val mode = PressMode.entries.firstOrNull { it.name == json.optString("mode") }
                 ?: return PressEffect()
+            val aboveIcon = json.optBoolean("aboveIcon")
             val artwork = Artwork.read(json.optJSONObject("artwork")).takeIf { it.type.isMedia }
-                ?: return PressEffect(mode)
-            return PressEffect(mode, artwork)
+                ?: return PressEffect(mode, aboveIcon = aboveIcon)
+            return PressEffect(mode, artwork, aboveIcon)
         }
     }
 }
