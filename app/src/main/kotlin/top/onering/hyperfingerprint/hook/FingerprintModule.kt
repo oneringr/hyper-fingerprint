@@ -1,6 +1,7 @@
 package top.onering.hyperfingerprint.hook
 
 import android.animation.ValueAnimator
+import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -31,6 +32,7 @@ import top.onering.hyperfingerprint.config.PressMode
 import top.onering.hyperfingerprint.config.PromptPreview
 import top.onering.hyperfingerprint.config.Scene
 import top.onering.hyperfingerprint.config.StockFingerprint
+import top.onering.hyperfingerprint.config.SystemUiSafety
 import top.onering.hyperfingerprint.config.canDrawArtwork
 import top.onering.hyperfingerprint.config.prepareArtwork
 import top.onering.hyperfingerprint.config.prepareCachedArtwork
@@ -80,22 +82,29 @@ class FingerprintModule : XposedModule() {
     private val frameMatrix = Matrix()
     private var prefs: SharedPreferences? = null
     private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private val rendererHooks = mutableListOf<HookHandle>()
+    @Volatile private var rendererActive = false
+    private var releaseArtwork: ((View) -> Unit)? = null
     private var installPressHook: (() -> HookHandle)? = null
     private var pressHook: HookHandle? = null
+    private var checkedCrashHistory = false
+    private var safeModeActive = false
     private val loader = Executors.newSingleThreadExecutor { task ->
         Thread(task, "HyperFingerprint-artwork").apply { isDaemon = true }
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName != "com.android.systemui") return
-        try {
-            attachRenderer(param.classLoader)
+        if (param.packageName != StockFingerprint.PACKAGE) return
+        val classLoader = param.classLoader
+        val safety = try {
+            val thread = Class.forName("android.app.ActivityThread")
+            val current = thread.getMethod("currentActivityThread").invoke(null)
+            current?.let { thread.getMethod("getSystemContext").invoke(it) as? Context }?.let(::SystemUiSafety)
         } catch (failure: ReflectiveOperationException) {
-            log(Log.WARN, TAG, "This SystemUI fingerprint renderer is not supported", failure)
-            return
+            log(Log.WARN, TAG, "Unable to access SystemUI exit history", failure)
+            null
         }
-        loader.execute(::connectProfiles)
-        log(Log.INFO, TAG, "GXZW icon renderer installed (API $apiVersion)")
+        loader.execute { connectProfiles(classLoader, safety) }
     }
 
     override fun onHotReloading(param: HotReloadingParam) = false
@@ -123,7 +132,7 @@ class FingerprintModule : XposedModule() {
         val iconWidth = utils.getField("GXZW_ICON_WIDTH")
         val iconHeight = utils.getField("GXZW_ICON_HEIGHT")
         val previewOwner = try {
-            PreviewOwner.attach(this, classLoader)
+            PreviewOwner.attach(this, classLoader, rendererHooks)
         } catch (failure: ReflectiveOperationException) {
             log(Log.WARN, TAG, "SystemUI preview entry is unavailable", failure)
             null
@@ -148,14 +157,14 @@ class FingerprintModule : XposedModule() {
         }
 
         fun refreshTouch(icon: Any) {
-            touchEffects?.post(icon) { _, view -> view.invalidate() }
+            touchEffects?.post(icon) { _, view -> if (rendererActive) view.invalidate() }
         }
 
         fun visualTouch(icon: Any, down: Boolean, eventDialog: Any?) {
             val effects = touchEffects ?: return
             effects.post(icon) { owner, view ->
                 val current = snapshot
-                if (!current.config.managesPress) return@post
+                if (!rendererActive || !current.config.managesPress) return@post
                 val appWindow = !keyguard.getBoolean(owner) && !dozing.getBoolean(owner)
                 val dialog = if (appWindow) previewOwner?.currentDialog() else null
                 if (dialog !== eventDialog || (appWindow && dialog == null)) return@post
@@ -184,16 +193,14 @@ class FingerprintModule : XposedModule() {
                 installPressHook = {
                     hook(onTouch).setId("hyperfingerprint.visual-touch").intercept { chain ->
                         val action = (chain.args[1] as MotionEvent).actionMasked
+                        if (!rendererActive || (action != MotionEvent.ACTION_DOWN &&
+                            action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL)
+                        ) return@intercept chain.proceed()
                         val icon = chain.thisObject
                         val eventDialog = if (!keyguard.getBoolean(icon) && !iconDozing.getBoolean(icon)) {
                             previewOwner?.currentDialog()
                         } else null
-                        chain.proceed().also {
-                            when (action) {
-                                MotionEvent.ACTION_DOWN -> visualTouch(icon, down = true, eventDialog)
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> visualTouch(icon, down = false, eventDialog)
-                            }
-                        }
+                        chain.proceed().also { visualTouch(icon, action == MotionEvent.ACTION_DOWN, eventDialog) }
                     }
                 }
             } catch (failure: ReflectiveOperationException) {
@@ -201,7 +208,8 @@ class FingerprintModule : XposedModule() {
             }
         }
 
-        hook(onTouchDown).setId("hyperfingerprint.touch-down").intercept { chain ->
+        rendererHooks += hook(onTouchDown).setId("hyperfingerprint.touch-down").intercept { chain ->
+            if (!rendererActive) return@intercept chain.proceed()
             val icon = chain.thisObject
             val newPress = !touchDown.getBoolean(icon)
             if (newPress) {
@@ -209,7 +217,8 @@ class FingerprintModule : XposedModule() {
             }
             chain.proceed().also { if (newPress) refreshTouch(icon) }
         }
-        hook(onTouchUp).setId("hyperfingerprint.touch-up").intercept { chain ->
+        rendererHooks += hook(onTouchUp).setId("hyperfingerprint.touch-up").intercept { chain ->
+            if (!rendererActive) return@intercept chain.proceed()
             val icon = chain.thisObject
             val released = touchDown.getBoolean(icon)
             if (released && aodPressUntil == Long.MAX_VALUE) {
@@ -217,7 +226,8 @@ class FingerprintModule : XposedModule() {
             }
             chain.proceed().also { if (released) refreshTouch(icon) }
         }
-        hook(clear).setId("hyperfingerprint.clear").intercept { chain ->
+        rendererHooks += hook(clear).setId("hyperfingerprint.clear").intercept { chain ->
+            if (!rendererActive) return@intercept chain.proceed()
             val view = chain.thisObject as View
             val owner = view.parent
             val pressed = container.isInstance(owner) && if (keyguard.getBoolean(owner) || dozing.getBoolean(owner)) {
@@ -232,7 +242,8 @@ class FingerprintModule : XposedModule() {
             }
             chain.proceed()
         }
-        hook(onDraw).setId("hyperfingerprint.draw").intercept { chain ->
+        rendererHooks += hook(onDraw).setId("hyperfingerprint.draw").intercept { chain ->
+            if (!rendererActive) return@intercept chain.proceed()
             val view = chain.thisObject as View
             val owner = view.parent
             if (!container.isInstance(owner) || !view.canDrawArtwork()) {
@@ -331,6 +342,30 @@ class FingerprintModule : XposedModule() {
                     freeze = playback?.frozen == true)
             }
             null
+        }
+        releaseArtwork = { view ->
+            endPresentation(view)
+            endPress(view)
+            touchEffects?.clearPress(view)
+            val owner = view.parent
+            if (container.isInstance(owner)) touchEffects?.restoreIcon(owner, view, view.canDrawArtwork())
+            view.invalidate()
+        }
+    }
+
+    private fun removeRenderer() {
+        rendererActive = false
+        pressHook?.unhook()
+        pressHook = null
+        installPressHook = null
+        rendererHooks.asReversed().forEach(HookHandle::unhook)
+        rendererHooks.clear()
+        aodPressUntil = 0L
+        val release = releaseArtwork
+        releaseArtwork = null
+        val view = activeDrawingView?.get()
+        if (release != null && view != null) {
+            view.handler?.post { if (!rendererActive) release(view) }
         }
     }
 
@@ -439,26 +474,61 @@ class FingerprintModule : XposedModule() {
         present = null
     }
 
-    private fun connectProfiles() {
+    private fun connectProfiles(classLoader: ClassLoader, safety: SystemUiSafety?) {
+        if (prefs != null) return
         try {
             val preferences = getRemotePreferences(FingerprintConfig.GROUP)
             val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                 if (key == FingerprintConfig.KEY || key == PromptPreview.KEY || key == null) {
-                    loader.execute(::reloadProfiles)
+                    loader.execute { reloadProfiles(classLoader, safety) }
                 }
             }
             prefs = preferences
             listener = observer
             preferences.registerOnSharedPreferenceChangeListener(observer)
-            reloadProfiles()
+            reloadProfiles(classLoader, safety)
         } catch (failure: Exception) {
             log(Log.WARN, TAG, "Unable to connect LSPosed preferences", failure)
         }
     }
 
-    private fun reloadProfiles() {
+    private fun reloadProfiles(classLoader: ClassLoader, safety: SystemUiSafety?) {
         try {
             val config = FingerprintConfig.decode(prefs?.getString(FingerprintConfig.KEY, null))
+            val automatic = if (config.safeMode || safety == null) false else try {
+                when {
+                    safety.tripTime(config) != 0L -> true
+                    checkedCrashHistory -> false
+                    else -> {
+                        checkedCrashHistory = true
+                        safety.checkCrashHistory(config)
+                    }
+                }
+            } catch (failure: Exception) {
+                log(Log.WARN, TAG, "Unable to check SystemUI exit history", failure)
+                false
+            }
+            if (config.safeMode || automatic) {
+                if (!safeModeActive) {
+                    removeRenderer()
+                    log(Log.INFO, TAG, "Safe mode active. All fingerprint hooks disabled.")
+                }
+                safeModeActive = true
+                snapshot = Snapshot(config)
+                return
+            }
+            safeModeActive = false
+            if (!rendererActive) {
+                try {
+                    attachRenderer(classLoader)
+                    rendererActive = true
+                    log(Log.INFO, TAG, "GXZW icon renderer installed (API $apiVersion)")
+                } catch (failure: Exception) {
+                    removeRenderer()
+                    log(Log.WARN, TAG, "This SystemUI fingerprint renderer is not supported", failure)
+                    return
+                }
+            }
             val previous = snapshot
             val requested = if (config.enabled) PromptPreview.decode(prefs?.getString(PromptPreview.KEY, null)) else null
             val icons = if (config.enabled) {

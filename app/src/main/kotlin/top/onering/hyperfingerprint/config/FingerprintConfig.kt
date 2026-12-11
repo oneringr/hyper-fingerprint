@@ -175,6 +175,8 @@ data class FingerprintConfig(
     val enabled: Boolean = true,
     val level: ConfigurationLevel = ConfigurationLevel.STANDARD,
     val allowSharedAppPress: Boolean = false,
+    val safeMode: Boolean = false,
+    val safeModeResetAt: Long = 0,
 ) {
     val managesPress: Boolean get() = enabled && level != ConfigurationLevel.SIMPLE
 
@@ -231,6 +233,8 @@ data class FingerprintConfig(
         .put("enabled", enabled)
         .put("level", level.name)
         .put("allowSharedAppPress", allowSharedAppPress)
+        .put("safeMode", safeMode)
+        .put("safeModeResetAt", safeModeResetAt)
         .toString()
 
     companion object {
@@ -259,6 +263,8 @@ data class FingerprintConfig(
                 level = ConfigurationLevel.entries.firstOrNull { it.name == json.optString("level") }
                     ?: ConfigurationLevel.DETAILED,
                 allowSharedAppPress = json.optBoolean("allowSharedAppPress", legacyAppPress),
+                safeMode = json.optBoolean("safeMode"),
+                safeModeResetAt = json.optLong("safeModeResetAt"),
             )
         }
     }

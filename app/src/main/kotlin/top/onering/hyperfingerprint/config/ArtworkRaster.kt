@@ -21,6 +21,7 @@ internal class ArtworkRaster(
     source: Bitmap?,
     reference: Float,
     metrics: DisplayMetrics,
+    reuseOutput: Boolean = true,
 ) : AutoCloseable {
     private val density = metrics.density
     private val border = if (artwork.border.enabled && artwork.border.color ushr 24 != 0)
@@ -32,8 +33,8 @@ internal class ArtworkRaster(
     private val imageBounds: Rect
     private val sourceBitmap: Bitmap
     private val sourceCanvas: Canvas
-    private val result: Bitmap
-    private val resultCanvas: Canvas
+    private val outputBuffer: Bitmap?
+    private val outputCanvas: Canvas?
     private val pixels: IntArray
     private val distances: ContourDistance?
 
@@ -62,13 +63,17 @@ internal class ArtworkRaster(
         imageBounds = Rect(padding, padding, width + padding, height + padding)
         sourceBitmap = Bitmap.createBitmap(width + 2 * padding, height + 2 * padding, Bitmap.Config.ARGB_8888)
         sourceCanvas = Canvas(sourceBitmap)
-        result = Bitmap.createBitmap(sourceBitmap.width, sourceBitmap.height, Bitmap.Config.ARGB_8888)
-        resultCanvas = Canvas(result)
-        pixels = IntArray(result.width * result.height)
-        distances = if (artwork.hasContour) ContourDistance(result.width, result.height) else null
+        outputBuffer = if (reuseOutput) newOutput() else null
+        outputCanvas = outputBuffer?.let(::Canvas)
+        pixels = IntArray(sourceBitmap.width * sourceBitmap.height)
+        distances = if (artwork.hasContour) ContourDistance(sourceBitmap.width, sourceBitmap.height) else null
     }
 
+    private fun newOutput() =
+        Bitmap.createBitmap(sourceBitmap.width, sourceBitmap.height, Bitmap.Config.ARGB_8888)
+
     fun render(frame: Bitmap?, artwork: Artwork): Bitmap {
+        val result = outputBuffer ?: newOutput()
         sourceBitmap.eraseColor(Color.TRANSPARENT)
         if (frame != null) {
             paint.alpha = 255
@@ -84,8 +89,12 @@ internal class ArtworkRaster(
         if (field != null && hasTransparentBackground()) {
             field.measure(pixels)
             for (i in pixels.indices) {
-                val distance = sqrt(field.squared[i]) - 0.5f
                 val coverage = 1f - (pixels[i] ushr 24) / 255f
+                if (coverage == 0f) {
+                    pixels[i] = 0
+                    continue
+                }
+                val distance = sqrt(field.squared[i]) - 0.5f
                 val stroke = ((border + 0.5f - distance).coerceIn(0f, 1f) * coverage *
                     (artwork.border.color ushr 24)).roundToInt()
                 val fade = if (glow == 0f) 0f else
@@ -99,16 +108,17 @@ internal class ArtworkRaster(
         }
         val baseAlpha = if (frame == null) artwork.color ushr 24 else 255
         paint.alpha = (baseAlpha * artwork.opacity.toAlpha() + 127) / 255
-        resultCanvas.drawBitmap(sourceBitmap, 0f, 0f, paint)
+        (outputCanvas ?: Canvas(result)).drawBitmap(sourceBitmap, 0f, 0f, paint)
         return result
     }
 
     private fun hasTransparentBackground(): Boolean {
-        sourceBitmap.getPixels(pixels, 0, result.width, 0, 0, result.width, result.height)
+        val width = sourceBitmap.width
+        sourceBitmap.getPixels(pixels, 0, width, 0, 0, width, sourceBitmap.height)
         // Padded transparency alone would put a rectangle around an opaque photograph.
         for (y in imageBounds.top until imageBounds.bottom) {
             for (x in imageBounds.left until imageBounds.right) {
-                if (pixels[y * result.width + x] ushr 24 < ContourDistance.ALPHA_THRESHOLD) return true
+                if (pixels[y * width + x] ushr 24 < ContourDistance.ALPHA_THRESHOLD) return true
             }
         }
         return false
@@ -116,7 +126,7 @@ internal class ArtworkRaster(
 
     override fun close() {
         sourceBitmap.recycle()
-        result.recycle()
+        outputBuffer?.recycle()
     }
 
     private fun overlay(front: Int, frontAlpha: Int, back: Int, backAlpha: Int): Int {

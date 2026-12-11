@@ -212,13 +212,13 @@ private class PreviewRaster(private val reference: Float, private val metrics: D
             glow = artwork.glow.withOpacity(if (artwork.glow.color ushr 24 != 0) 100 else 0),
         )
         if (layout != geometry) {
-            val next = ArtworkRaster(artwork, frame, reference, metrics)
+            // The View can still be drawing the previous bitmap when the worker renders the next one.
+            val next = ArtworkRaster(artwork, frame, reference, metrics, reuseOutput = false)
             raster?.close()
             raster = next
             geometry = layout
         }
-        val rendered = checkNotNull(raster).render(frame, artwork)
-        return checkNotNull(rendered.copy(Bitmap.Config.ARGB_8888, false))
+        return checkNotNull(raster).render(frame, artwork)
     }
 
     override fun close() { raster?.close() }

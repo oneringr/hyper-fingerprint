@@ -486,9 +486,11 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 FingerprintPageLayout(visiblePage, bottomClearance) {
                     FingerprintSettings(
                         config,
+                        safeMode = state.safeMode,
                         connected = state.connected,
                         busy = busy || !active,
                         onChange = { change -> submit("无法保存设置") { store.updateConfig(change) } },
+                        onSafeMode = { value -> submit("无法保存安全模式") { store.setSafeMode(value) } },
                     )
                 }
             } else if (visiblePage == Page.ANIMATION) {
@@ -500,7 +502,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     visiblePage,
                     bottomClearance,
                     actions = {
-                        PromptPreviewButton(enabled && config.enabled && state.connected && draft.isReady) {
+                        PromptPreviewButton(enabled && config.enabled && !state.safeMode && state.connected && draft.isReady) {
                             submit("无法打开动效预览") {
                                 val staged = draft.media.staged.takeIf { draft.mode == PressMode.CUSTOM }
                                 val id = store.beginPressPreview(scene, shared = !detailed, draft.toEffect(), staged)
@@ -567,7 +569,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 val scene = fingerprintScene
                 val applied = state.config.artwork(scene)
                 val draft = drafts[scene] ?: Draft(applied)
-                val canPreview = active && config.enabled && state.connected && !busy && draft.isReady
+                val canPreview = active && config.enabled && !state.safeMode && state.connected && !busy && draft.isReady
                 FingerprintPageLayout(
                     visiblePage,
                     bottomClearance,
@@ -1028,15 +1030,23 @@ private fun colorHex(color: Int): String = color.toUInt().toString(16).uppercase
 @Composable
 private fun FingerprintSettings(
     config: FingerprintConfig,
+    safeMode: Boolean,
     connected: Boolean,
     busy: Boolean,
     onChange: ((FingerprintConfig) -> FingerprintConfig) -> Unit,
+    onSafeMode: (Boolean) -> Unit,
 ) {
     val enabled = connected && !busy
     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
         SwitchPreference(
             config.enabled, { value -> onChange { it.copy(enabled = value) } },
             title = "总开关",
+            enabled = enabled,
+        )
+        SwitchPreference(
+            safeMode, onSafeMode,
+            title = "安全模式",
+            summary = "暂停本模块的指纹替换和动效。系统界面连续崩溃 3 次后自动开启。",
             enabled = enabled,
         )
         OverlayDropdownPreference(

@@ -2,6 +2,9 @@ package top.onering.hyperfingerprint.config
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import io.github.libxposed.service.XposedService
@@ -30,18 +33,34 @@ class FingerprintApplication : Application() {
 data class ProfileState(
     val config: FingerprintConfig = FingerprintConfig(),
     val connected: Boolean = false,
-)
+    val automaticSafeMode: Boolean = false,
+) {
+    val safeMode: Boolean get() = config.safeMode || automaticSafeMode
+}
 
 class ProfileStore(private val app: Application) {
     private data class Connection(val service: XposedService, val preferences: SharedPreferences)
 
     private val worker = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val writes = Mutex()
+    private val safety = SystemUiSafety(app)
     private val mutableState = MutableStateFlow(ProfileState())
     val state = mutableState.asStateFlow()
     @Volatile private var connection: Connection? = null
 
     fun connect() {
+        app.contentResolver.registerContentObserver(SystemUiSafety.tripUri, false, object : ContentObserver(
+            Handler(Looper.getMainLooper()),
+        ) {
+            override fun onChange(selfChange: Boolean) {
+                worker.launch {
+                    writes.withLock {
+                        val current = mutableState.value
+                        mutableState.value = current.copy(automaticSafeMode = safety.tripTime(current.config) != 0L)
+                    }
+                }
+            }
+        })
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(service: XposedService) {
                 worker.launch {
@@ -50,7 +69,7 @@ class ProfileStore(private val app: Application) {
                             val prefs = service.getRemotePreferences(FingerprintConfig.GROUP)
                             val config = readConfig(prefs)
                             connection = Connection(service, prefs)
-                            mutableState.value = ProfileState(config, connected = true)
+                            mutableState.value = connectedState(config)
                             for (scene in Scene.entries) {
                                 val old = config.artwork(scene)
                                 if (old.isReady && old.type != ArtworkType.SYSTEM && old.hasContour && old.cache == null) {
@@ -84,6 +103,11 @@ class ProfileStore(private val app: Application) {
     suspend fun updateConfig(edit: (FingerprintConfig) -> FingerprintConfig) = write {
         val updated = edit(readConfig(preferences))
         publish(updated)
+    }
+
+    suspend fun setSafeMode(enabled: Boolean) = updateConfig { config ->
+        if (enabled) config.copy(safeMode = true)
+        else config.copy(safeMode = false, safeModeResetAt = maxOf(System.currentTimeMillis(), safety.tripTime(config)))
     }
 
     suspend fun save(scene: Scene, artwork: Artwork, staged: ByteArray?) = worker.async {
@@ -231,8 +255,11 @@ class ProfileStore(private val app: Application) {
 
     private fun Connection.publish(config: FingerprintConfig) {
         check(preferences.edit().putString(FingerprintConfig.KEY, config.encode()).commit()) { "保存失败" }
-        mutableState.value = ProfileState(config, connected = true)
+        mutableState.value = connectedState(config)
     }
+
+    private fun connectedState(config: FingerprintConfig) =
+        ProfileState(config, connected = true, automaticSafeMode = safety.tripTime(config) != 0L)
 
     private fun Connection.discardAsset(asset: String) {
         runCatching { service.deleteRemoteFile(asset) }
