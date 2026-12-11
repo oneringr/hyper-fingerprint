@@ -29,12 +29,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -76,6 +78,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -450,10 +453,12 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 )
             }
         }
+        val keyboardPadding = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+        val bottomClearance = (padding.calculateBottomPadding() - keyboardPadding).coerceAtLeast(0.dp)
         AnimatedContent(
             targetState = page,
             modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).background(scheme.surface)
-                .padding(padding).consumeWindowInsets(padding).clipToBounds(),
+                .padding(bottom = keyboardPadding).consumeWindowInsets(padding).clipToBounds(),
             transitionSpec = {
                 val direction = if (targetState.ordinal > initialState.ordinal) SlideDirection.Start else SlideDirection.End
                 val slide = tween<IntOffset>(250, easing = EaseOut)
@@ -463,7 +468,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         ) { visiblePage ->
             val active = visiblePage == page
             if (visiblePage == Page.HOME) {
-                FingerprintPageLayout(visiblePage) {
+                FingerprintPageLayout(visiblePage, bottomClearance) {
                     FingerprintHome(
                         state = state,
                         checkingConnection = checkingConnection,
@@ -480,7 +485,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     )
                 }
             } else if (visiblePage == Page.SETTINGS) {
-                FingerprintPageLayout(visiblePage) {
+                FingerprintPageLayout(visiblePage, bottomClearance) {
                     FingerprintSettings(
                         config,
                         connected = state.connected,
@@ -495,6 +500,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 val artwork = config.artwork(config.iconSource(scene))
                 FingerprintPageLayout(
                     visiblePage,
+                    bottomClearance,
                     actions = {
                         PromptPreviewButton(enabled && config.enabled && state.connected && draft.isReady) {
                             submit("无法打开动效预览") {
@@ -567,6 +573,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 val canPreview = active && config.enabled && state.connected && !busy && draft.isReady
                 FingerprintPageLayout(
                     visiblePage,
+                    bottomClearance,
                     actions = {
                         PromptPreviewButton(canPreview) {
                             submit("无法打开指纹预览") {
@@ -687,6 +694,7 @@ private fun PromptPreviewButton(enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun FingerprintPageLayout(
     page: Page,
+    bottomClearance: Dp,
     actions: @Composable RowScope.() -> Unit = {},
     categories: @Composable () -> Unit = {},
     scene: Scene? = null,
@@ -709,7 +717,8 @@ private fun FingerprintPageLayout(
                     Modifier.fillMaxWidth().then(insets)
                         .padding(start = horizontalPadding, top = 8.dp, end = horizontalPadding),
                 ) {
-                    Box(Modifier.heightIn(max = maxHeight / 2), content = { preview() })
+                    val previewLimit = (maxHeight - bottomClearance).coerceAtLeast(0.dp) / 2
+                    Box(Modifier.heightIn(max = previewLimit), content = { preview() })
                 }
             }
             val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
@@ -717,7 +726,7 @@ private fun FingerprintPageLayout(
                 Modifier.weight(1f).fillMaxWidth().then(insets)
                     .padding(top = if (preview != null) 14.dp else 0.dp)
                     .verticalScroll(scroll)
-                    .padding(start = horizontalPadding, end = horizontalPadding, bottom = 14.dp),
+                    .padding(start = horizontalPadding, end = horizontalPadding, bottom = bottomClearance + 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 content = content,
             )

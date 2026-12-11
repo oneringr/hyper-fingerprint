@@ -131,7 +131,7 @@ data class Artwork(
     companion object {
         const val MAX_TEXT = 32
         val SCALE_RANGE = 25..300
-        val FONT_RANGE = 12..48
+        val FONT_RANGE = 8..160
         val OFFSET_RANGE = -96..96
         val OPACITY_RANGE = 0..100
         val BORDER_RANGE = 1..16
