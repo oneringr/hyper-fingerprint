@@ -46,6 +46,15 @@ android {
         buildConfigField("String", "BUILD_TIME", "\"${buildTime.get()}\"")
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
     signingConfigs {
         create("release") {
             storeFile = signingDir.get().resolve("sign-key.jks")

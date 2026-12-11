@@ -40,7 +40,7 @@ jobs:
           packages: 'platforms;android-37.2 build-tools;37.0.0 ndk;27.3.13750724'
           log-accepted-android-sdk-licenses: 'false'
 
-      - name: Build and lint release APK
+      - name: Build and lint release APKs
         env:
           SIGNING_KEY_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
           SIGNING_PROPERTIES_BASE64: ${{ secrets.ANDROID_SIGNING_PROPERTIES_BASE64 }}
@@ -55,23 +55,38 @@ jobs:
           unset SIGNING_KEY_BASE64 SIGNING_PROPERTIES_BASE64
           ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
 
-      - name: Verify tag and APK
+      - name: Verify tag and APKs
         id: apk
         run: |
           output=app/build/outputs/apk/release
-          version="$(jq -er '.elements[0].versionName' "$output/output-metadata.json")"
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
-            printf 'Tag %s does not match APK version %s\n' "$RELEASE_TAG" "$version" >&2
-            exit 1
-          fi
-          apk="$RUNNER_TEMP/HyperFingerprint-$version.apk"
-          cp "$output/app-release.apk" "$apk"
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
-          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 "$apk"
-          printf 'path=%s\n' "$apk" >> "$GITHUB_OUTPUT"
+          build_tools="$ANDROID_HOME/build-tools/37.0.0"
+
+          verify_apk() {
+            local variant="$1" expected_abis="$2" file version apk abis
+            file="app-$variant-release.apk"
+            version="$(jq -er --arg file "$file" '.elements[] | select(.outputFile == $file) | .versionName' "$output/output-metadata.json")"
+            if [[ "$RELEASE_TAG" != "v$version" ]]; then
+              printf 'Tag %s does not match APK version %s in %s\n' "$RELEASE_TAG" "$version" "$file" >&2
+              return 1
+            fi
+            apk="$RUNNER_TEMP/HyperFingerprint-$version-$variant.apk"
+            cp "$output/$file" "$apk"
+            abis="$(unzip -Z1 "$apk" | awk -F/ '/^lib\/[^/]+\/[^/]+\.so$/ { print $2 }' | LC_ALL=C sort -u | paste -sd ' ' -)"
+            if [[ "$abis" != "$expected_abis" ]]; then
+              printf 'Unexpected ABIs in %s: %s\n' "$file" "$abis" >&2
+              return 1
+            fi
+            "$build_tools/apksigner" verify --verbose "$apk"
+            "$build_tools/zipalign" -c -P 16 4 "$apk"
+            printf '%s=%s\n' "$variant" "$apk" >> "$GITHUB_OUTPUT"
+          }
+
+          verify_apk arm64-v8a 'arm64-v8a'
+          verify_apk universal 'arm64-v8a armeabi-v7a x86 x86_64'
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          APK_PATH: ${{ steps.apk.outputs.path }}
-        run: gh release create "$RELEASE_TAG" "$APK_PATH" --verify-tag --title "澎湃指纹 $RELEASE_TAG" --notes-from-tag
+          ARM64_APK: ${{ steps.apk.outputs['arm64-v8a'] }}
+          UNIVERSAL_APK: ${{ steps.apk.outputs.universal }}
+        run: gh release create "$RELEASE_TAG" "$ARM64_APK" "$UNIVERSAL_APK" --verify-tag --title "澎湃指纹 $RELEASE_TAG" --notes-from-tag
