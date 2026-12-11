@@ -294,7 +294,7 @@ class FingerprintModule : XposedModule() {
             val rendered = if (preview != null) preview.rendered
                 else current.icons[target].takeIf { target != Scene.APP || callingPackage != null }
             val layer = pressLayer(current, target, preview, callingPackage)
-            val overlay = layer.rendered.takeIf { pressed }
+            val effect = layer.rendered.takeIf { pressed }
             val idleAppPrompt = current.config.managesPress && dialog != null && !pressed
             if (idleAppPrompt) touchEffects?.restoreIcon(owner, view, visiblePrompt = true)
             val suppressNative = nativeAnimation && (layer.mode != PressMode.SYSTEM || idleAppPrompt)
@@ -307,9 +307,9 @@ class FingerprintModule : XposedModule() {
             if (rendered == null) {
                 endPresentation(view)
             }
-            if (overlay == null) endPress(view)
+            if (effect == null) endPress(view)
             val showSceneStock = preview != null && scene != Scene.APP && rendered == null
-            if (rendered == null && overlay == null && !suppressNative && !showSceneStock) return@intercept chain.proceed()
+            if (rendered == null && effect == null && !suppressNative && !showSceneStock) return@intercept chain.proceed()
             val nativeBackground = (background.get(view) as? Bitmap)?.takeUnless { it.isRecycled }
             val system = stockIcon(view.resources, scene)
             val reference = system?.edge ?: (if (nativeAnimation) nativeBackground else stockBitmap)
@@ -317,29 +317,35 @@ class FingerprintModule : XposedModule() {
                 ?: minOf(iconWidth.getInt(null), iconHeight.getInt(null)).toFloat()
             val canvas = chain.args[0] as Canvas
             val metrics = view.resources.displayMetrics
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            if (effect != null) {
+                val playback = pressPlayback(view, scene, effect, preview != null)
+                effect.artwork.draw(canvas, effect.settings, view.width, view.height, reference, metrics,
+                    freeze = playback?.frozen == true)
+            }
+            val systemFrame = stockBitmap.takeIf { nativeAnimation && !suppressNative }
+            if (systemFrame != null && current.config.managesPress) {
+                drawNativeBitmap(view, canvas, systemFrame, frameScale.getFloat(view))
+            }
             if (rendered != null) {
                 val session = presentation(
                     view, target, rendered, preview?.spec, reference, pressed || (nativeAnimation && !suppressNative),
                 )
-                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                 rendered.artwork.draw(canvas, rendered.settings, view.width, view.height, reference, metrics,
                     freeze = session.playback?.frozen == true)
             } else if (suppressNative || showSceneStock) {
-                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                 val idle = idleIcon.takeIf { idleIconView?.get() === view && idleIconScene == target && it?.isRecycled == false }
                 val base = if (showSceneStock) system?.bitmap ?: nativeBackground ?: idle
                     else idle ?: nativeBackground ?: system?.bitmap
-                if (base != null) drawNativeForeground(view, canvas, base, 1f)
-            } else {
-                chain.proceed()
+                if (base != null) drawNativeBitmap(view, canvas, base, 1f)
+            } else if (stockBitmap != null) {
+                // The original onDraw clears the canvas. Draw its idle layers over the effect here.
+                val scale = frameScale.getFloat(view)
+                if (nativeBackground != null) drawNativeBitmap(view, canvas, nativeBackground, scale)
+                drawNativeBitmap(view, canvas, stockBitmap, scale)
             }
-            if (nativeAnimation && !suppressNative && stockBitmap != null && (rendered != null || showSceneStock)) {
-                drawNativeForeground(view, canvas, stockBitmap, frameScale.getFloat(view))
-            }
-            if (overlay != null) {
-                val playback = pressPlayback(view, scene, overlay, preview != null)
-                overlay.artwork.draw(canvas, overlay.settings, view.width, view.height, reference, metrics,
-                    freeze = playback?.frozen == true)
+            if (systemFrame != null && !current.config.managesPress) {
+                drawNativeBitmap(view, canvas, systemFrame, frameScale.getFloat(view))
             }
             null
         }
@@ -458,7 +464,7 @@ class FingerprintModule : XposedModule() {
         pressPresentation = null
     }
 
-    private fun drawNativeForeground(view: View, canvas: Canvas, frame: Bitmap, scale: Float) {
+    private fun drawNativeBitmap(view: View, canvas: Canvas, frame: Bitmap, scale: Float) {
         frameMatrix.setScale(scale, scale)
         frameMatrix.postTranslate(
             ((view.width - frame.width * scale) / 2).roundToInt().toFloat(),

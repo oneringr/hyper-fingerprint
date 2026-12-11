@@ -360,6 +360,9 @@ private class PreviewView(context: Context) : View(context) {
         if (wallpaper != null) {
             canvas.drawRect(x - x / zoom, y - y / zoom, x + x / zoom, y + y / zoom, wallpaperPaint)
         }
+        effectArtwork?.let {
+            effectImage?.draw(canvas, it, width, height, reference, metrics, effectPlayback?.frozen == true)
+        }
         if (content != null || outlined != null) {
             if (outlined != null) {
                 val left = x + artwork.offsetX * density - outlined.width / 2f
@@ -387,9 +390,6 @@ private class PreviewView(context: Context) : View(context) {
                     canvas.drawArc(x - r, y - r, x + r, y + r, 132f, 270f, false, paint)
                 }
             }
-        }
-        effectArtwork?.let {
-            effectImage?.draw(canvas, it, width, height, reference, metrics, effectPlayback?.frozen == true)
         }
         if (showGuide) guides.draw(canvas, x, y, reference, originalColor)
         canvas.restoreToCount(save)
