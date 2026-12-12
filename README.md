@@ -16,14 +16,10 @@
 ## 界面截图
 
 <p align="center">
-  <img src="assets/screenshots/home.jpg" width="31%" alt="首页的模块状态">
-  <img src="assets/screenshots/always-on.jpg" width="31%" alt="息屏指纹的纯黑背景预览">
-  <img src="assets/screenshots/lockscreen.jpg" width="31%" alt="亮屏指纹与锁屏壁纸预览">
-</p>
-<p align="center">
-  <img src="assets/screenshots/app.jpg" width="31%" alt="应用内验证的文字图标草稿">
-  <img src="assets/screenshots/animation.jpg" width="31%" alt="自定义按压动效和图层">
-  <img src="assets/screenshots/settings.jpg" width="31%" alt="总开关、安全模式和配置复杂度">
+  <img src="assets/screenshots/home.jpg" width="24%" alt="首页">
+  <img src="assets/screenshots/lockscreen.jpg" width="24%" alt="指纹">
+  <img src="assets/screenshots/animation.jpg" width="24%" alt="动效">
+  <img src="assets/screenshots/settings.jpg" width="24%" alt="设置">
 </p>
 
 ## 开始使用
@@ -36,16 +32,16 @@
 
 ## 使用说明
 
-在「设置」里选择配置复杂度。首次安装默认使用「标准」，截图展示的是「详细」模式。
+在「设置」里选择配置复杂度。首次安装默认使用「标准」。
 
 | 模式 | 指纹图标 | 按压动效 |
 | --- | --- | --- |
-| 简单 | 三个场景共用亮屏图标 | 沿用系统动效，隐藏「动画」页 |
+| 简单 | 三个场景共用亮屏图标 | 沿用系统动效，隐藏「动效」页 |
 | 标准 | 息屏单独设置，亮屏和应用共用 | 共用亮屏动效，应用内动效可单独开启 |
 | 详细 | 三个场景分别设置 | 三个场景分别设置 |
 
 1. 在「指纹」里选图标类型。拖动滑杆调整大小、位置和不透明度，或点参数行直接输入数值。顶部会实时显示效果。
-2. 在「动画」里选择「跟随系统」「关闭动效」或「自定义动效」。自定义动效可使用静态图片或动图。
+2. 在「动效」里选择「跟随系统」「关闭动效」或「自定义动效」。自定义动效可使用静态图片或动图。
 3. 点右上角的指纹图标试按，满意后点底栏右侧的勾应用。用「同步到…」复制样式后，在目标分类点勾生效。
 
 支持 PNG、JPEG、WebP、GIF 和动态 WebP。单个素材最大 16 MB，动图最多 900 帧。
