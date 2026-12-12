@@ -12,12 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
-import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -54,7 +48,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +55,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -78,7 +70,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -292,6 +283,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         .filter { EditTarget(page, it) !in pending }
     val previewPending = pending.values.any { it.preview }
     fun syncLabel(scene: Scene) = if (syncingPress) scene.title else fingerprintLabel(scene)
+    fun iconDraft(scene: Scene) = drafts[scene] ?: Draft(config.artwork(scene))
+    fun pressDraft(scene: Scene) = pressDrafts[scene] ?: PressDraft(config.pressEffect(scene))
 
     val changedDraft = drafts[fingerprintScene]?.takeIf { it.differsFrom(config.artwork(fingerprintScene)) }
     val changedPress = pressDrafts[animationScene]?.takeIf { it.differsFrom(config.pressEffect(animationScene)) }
@@ -389,7 +382,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
     fun syncTo(target: Scene) {
         submit("无法同步素材", EditTarget(page, target)) {
             val needsApply = if (syncingPress) {
-                val draft = pressDrafts[animationScene] ?: PressDraft(config.pressEffect(animationScene))
+                val draft = pressDraft(animationScene)
                 val applied = config.pressEffect(target)
                 val media = if (draft.mode == PressMode.CUSTOM) copyMedia(draft.media) else Draft(applied.artwork)
                 val copied = draft.copy(media = media)
@@ -397,7 +390,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 if (selectedPage == Page.ANIMATION && selectedAnimation == animationScene) selectedAnimation = target
                 copied.differsFrom(applied)
             } else {
-                val draft = drafts[fingerprintScene] ?: Draft(config.artwork(fingerprintScene))
+                val draft = iconDraft(fingerprintScene)
                 val copied = copyMedia(draft)
                 drafts[target] = copied
                 if (selectedPage == Page.FINGERPRINT && config.iconSource(selectedFingerprint) == fingerprintScene) {
@@ -413,8 +406,8 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         if (uri == null) return@rememberLauncherForActivityResult
         val target = pickingScene
         val isPress = pickingAnimation
-        val press = pressDrafts[target] ?: PressDraft(state.config.pressEffect(target))
-        val previous = if (isPress) press.media else drafts[target] ?: Draft(state.config.artwork(target))
+        val press = if (isPress) pressDraft(target) else null
+        val previous = press?.media ?: iconDraft(target)
         val editTarget = EditTarget(if (isPress) Page.ANIMATION else Page.FINGERPRINT, target)
         val needsFirstFrame = (!isPress && target == Scene.ALWAYS_ON) || !ValueAnimator.areAnimatorsEnabled()
         submit("无法读取素材，请检查格式和大小", editTarget) {
@@ -425,7 +418,7 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                 val artwork = previous.artwork.copy(type = mediaType, asset = null, cache = null)
                 Draft(artwork, bytes, ImportedPreview(decoded))
             }
-            if (isPress) pressDrafts[target] = press.copy(media = imported)
+            if (press != null) pressDrafts[target] = press.copy(media = imported)
             else drafts[target] = imported
         }
     }
@@ -518,20 +511,16 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
         }
         val keyboardPadding = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
         val bottomClearance = (padding.calculateBottomPadding() - keyboardPadding).coerceAtLeast(0.dp)
-        AnimatedContent(
-            targetState = page,
-            modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).background(scheme.surface)
-                .padding(bottom = keyboardPadding).consumeWindowInsets(padding).clipToBounds(),
-            transitionSpec = {
-                val direction = if (targetState.ordinal > initialState.ordinal) SlideDirection.Start else SlideDirection.End
-                val slide = tween<IntOffset>(250, easing = EaseOut)
-                slideIntoContainer(direction, slide) togetherWith slideOutOfContainer(direction, slide)
-            },
+        SlidingPages(
+            selected = page,
+            order = { it.ordinal },
             label = "Fingerprint page",
+            modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).background(scheme.surface)
+                .padding(bottom = keyboardPadding).consumeWindowInsets(padding),
         ) { visiblePage ->
             val active = visiblePage == page
             if (visiblePage == Page.HOME) {
-                FingerprintPageLayout(visiblePage, bottomClearance) {
+                FingerprintPageBody(bottomClearance) {
                     FingerprintHome(
                         state = state,
                         checkingConnection = checkingConnection,
@@ -546,24 +535,23 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     config,
                     safeMode = state.safeMode,
                     connected = state.connected,
-                    busy = null in pending || !active,
+                    busy = null in pending,
                     active = active,
                     bottomClearance = bottomClearance,
                     onChange = { change -> submit("无法保存设置") { store.updateConfig(change) } },
                     onSafeMode = { value -> submit("无法保存安全模式") { store.setSafeMode(value) } },
                 )
             } else if (visiblePage == Page.ANIMATION) {
-                val scene = animationScene
-                val applied = config.pressEffect(scene)
-                val draft = pressDrafts[scene] ?: PressDraft(applied)
-                val target = EditTarget(Page.ANIMATION, scene)
-                val operation = pending[target]
-                val enabled = active && operation == null
-                val artwork = config.artwork(config.iconSource(scene))
-                FingerprintPageLayout(
+                EditorPage(
                     visiblePage,
                     bottomClearance,
+                    scene = animationScene,
                     actions = {
+                        val scene = animationScene
+                        val draft = pressDraft(scene)
+                        val target = EditTarget(Page.ANIMATION, scene)
+                        val operation = pending[target]
+                        val enabled = operation == null
                         EditorPreviewAction(
                             operation,
                             enabled && !previewPending && config.enabled && !state.safeMode && state.connected && draft.isReady,
@@ -577,16 +565,21 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                             }
                         }
                     },
-                    categories = { if (detailed) SceneTabs(allScenes, scene, enabled = active) { selectedAnimation = it } },
-                    scene = scene,
-                    preview = {
+                    categories = { if (detailed) SceneTabs(allScenes, animationScene, enabled = active) { selectedAnimation = it } },
+                    preview = { scene ->
+                        val draft = pressDraft(scene)
+                        val artwork = config.artwork(config.iconSource(scene))
                         val effect = draft.media.takeIf { draft.mode == PressMode.CUSTOM && it.isReady }
                         ArtworkPreview(
                             Draft(artwork), scene, store, state.connected,
                             effect = effect, effectAboveIcon = draft.aboveIcon, showGuide = false,
                         )
                     },
-                ) {
+                ) { scene ->
+                    val applied = config.pressEffect(scene)
+                    val draft = pressDraft(scene)
+                    val target = EditTarget(Page.ANIMATION, scene)
+                    val enabled = target !in pending
                     Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                         OverlayDropdownPreference(
                             title = "按压动效",
@@ -658,17 +651,17 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                     )
                 }
             } else {
-                val scene = fingerprintScene
-                val applied = state.config.artwork(scene)
-                val draft = drafts[scene] ?: Draft(applied)
-                val target = EditTarget(Page.FINGERPRINT, scene)
-                val operation = pending[target]
-                val enabled = active && operation == null
-                val canPreview = enabled && !previewPending && config.enabled && !state.safeMode && state.connected && draft.isReady
-                FingerprintPageLayout(
+                EditorPage(
                     visiblePage,
                     bottomClearance,
+                    scene = fingerprintScene,
                     actions = {
+                        val scene = fingerprintScene
+                        val draft = iconDraft(scene)
+                        val target = EditTarget(Page.FINGERPRINT, scene)
+                        val operation = pending[target]
+                        val canPreview = operation == null && !previewPending && config.enabled &&
+                            !state.safeMode && state.connected && draft.isReady
                         EditorPreviewAction(operation, canPreview) {
                             submit("无法打开指纹预览", target, cancellable = true, preview = true) {
                                 val id = store.beginPreview(scene, draft.artwork, draft.staged)
@@ -679,13 +672,16 @@ private fun FingerprintScreen(store: ProfileStore, openPreview: (String, String)
                         }
                     },
                     categories = {
-                        if (!simple) SceneTabs(fingerprintScenes, scene, fingerprintLabel, active) {
+                        if (!simple) SceneTabs(fingerprintScenes, fingerprintScene, fingerprintLabel, active) {
                             selectedFingerprint = it
                         }
                     },
-                    scene = scene,
-                    preview = { ArtworkPreview(draft, scene, store, state.connected) },
-                ) {
+                    preview = { scene -> ArtworkPreview(iconDraft(scene), scene, store, state.connected) },
+                ) { scene ->
+                    val applied = config.artwork(scene)
+                    val draft = iconDraft(scene)
+                    val target = EditTarget(Page.FINGERPRINT, scene)
+                    val enabled = target !in pending
                     val contentEdit: (Artwork) -> Unit = { drafts[scene] = draft.copy(artwork = it) }
                     ArtworkControls(
                         draft,
@@ -793,16 +789,37 @@ private fun PromptPreviewButton(enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FingerprintPageLayout(
+private fun EditorPage(
     page: Page,
     bottomClearance: Dp,
-    actions: @Composable RowScope.() -> Unit = {},
-    categories: @Composable () -> Unit = {},
-    scene: Scene? = null,
+    scene: Scene,
+    actions: @Composable RowScope.() -> Unit,
+    categories: @Composable () -> Unit,
+    preview: @Composable (Scene) -> Unit,
+    content: @Composable ColumnScope.(Scene) -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+        SmallTopAppBar(title = page.title, actions = actions)
+        categories()
+        SlidingPages(
+            selected = scene,
+            order = allScenes::indexOf,
+            label = "Editor scene",
+        ) { visibleScene ->
+            FingerprintPageBody(bottomClearance, preview = { preview(visibleScene) }) {
+                content(visibleScene)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FingerprintPageBody(
+    bottomClearance: Dp,
     preview: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val home = page == Page.HOME
+    val home = preview == null
     val insets = if (home) {
         Modifier.displayCutoutPadding().statusBarsPadding()
     } else {
@@ -810,28 +827,23 @@ private fun FingerprintPageLayout(
     }
     val horizontalPadding = if (home) 16.dp else 20.dp
     Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
-        if (!home) SmallTopAppBar(title = page.title, actions = actions)
-        categories()
-        key(scene) {
-            if (preview != null) {
-                BoxWithConstraints(
-                    Modifier.fillMaxWidth().then(insets)
-                        .padding(start = horizontalPadding, top = 8.dp, end = horizontalPadding),
-                ) {
-                    val previewLimit = (maxHeight - bottomClearance).coerceAtLeast(0.dp) / 2
-                    Box(Modifier.heightIn(max = previewLimit), content = { preview() })
-                }
+        if (preview != null) {
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().then(insets)
+                    .padding(start = horizontalPadding, top = 8.dp, end = horizontalPadding),
+            ) {
+                val previewLimit = (maxHeight - bottomClearance).coerceAtLeast(0.dp) / 2
+                Box(Modifier.heightIn(max = previewLimit), content = { preview() })
             }
-            val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-            Column(
-                Modifier.weight(1f).fillMaxWidth().then(insets)
-                    .padding(top = if (preview != null) 14.dp else 0.dp)
-                    .verticalScroll(scroll)
-                    .padding(start = horizontalPadding, end = horizontalPadding, bottom = bottomClearance + 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                content = content,
-            )
         }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().then(insets)
+                .padding(top = if (preview != null) 14.dp else 0.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(start = horizontalPadding, end = horizontalPadding, bottom = bottomClearance + 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content,
+        )
     }
 }
 

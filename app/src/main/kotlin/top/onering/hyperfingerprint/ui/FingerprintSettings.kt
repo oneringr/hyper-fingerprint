@@ -98,131 +98,133 @@ internal fun FingerprintSettings(
         }
     }
 
-    if (showLicenses) {
-        FingerprintLicenses(
-            active,
-            bottomClearance,
-            onOpenLink = ::openLink,
-            onBack = { showLicenses = false },
-        )
-        return
-    }
+    SlidingPages(
+        selected = showLicenses,
+        order = { if (it) 1 else 0 },
+        label = "Settings page",
+    ) { licenses ->
+        if (licenses) {
+            FingerprintLicenses(
+                active = active && showLicenses,
+                bottomClearance = bottomClearance,
+                onOpenLink = ::openLink,
+                onBack = { showLicenses = false },
+            )
+            return@SlidingPages
+        }
 
-    MiuixSettingsBackground(dark, active) { backdrop ->
-        Column(
-            Modifier.widthIn(max = 560.dp).fillMaxSize()
-                .displayCutoutPadding().statusBarsPadding()
-                .verticalScroll(scroll)
-                .padding(start = 20.dp, end = 20.dp, bottom = bottomClearance + 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        MiuixSettingsBackground(dark, active && !showLicenses) { backdrop ->
             Column(
-                Modifier.fillMaxWidth().padding(top = 58.dp, bottom = 34.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                Modifier.widthIn(max = 560.dp).fillMaxSize()
+                    .displayCutoutPadding().statusBarsPadding()
+                    .verticalScroll(scroll)
+                    .padding(start = 20.dp, end = 20.dp, bottom = bottomClearance + 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Image(
-                    painterResource(R.drawable.ic_fingerprint),
-                    contentDescription = null,
-                    modifier = Modifier.size(78.dp).clip(RoundedCornerShape(22.dp)),
-                )
-                Text(
-                    stringResource(R.string.app_name),
-                    modifier = Modifier.padding(top = 16.dp).semantics { heading() }
-                        .then(settingsTitleTint(backdrop, dark)),
-                    fontSize = 32.sp,
-                    lineHeight = 40.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (dark) Color(0xFFC2E5FF) else Color(0xFF172554),
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                    modifier = Modifier.padding(top = 4.dp),
-                    style = MiuixTheme.textStyles.body2,
-                    color = scheme.onSurfaceVariantSummary,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
-                SwitchPreference(
-                    config.enabled, { value -> onChange { it.copy(enabled = value) } },
-                    title = "总开关",
-                    enabled = enabled,
-                )
-                SwitchPreference(
-                    safeMode, onSafeMode,
-                    title = "安全模式",
-                    summary = "暂停本模块的指纹替换和动效。系统界面连续崩溃 3 次后自动开启。",
-                    enabled = enabled,
-                )
-            }
-            Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
-                OverlayDropdownPreference(
-                    title = "配置复杂度",
-                    entry = DropdownEntry(
-                        items = ConfigurationLevel.entries.map { level ->
-                            DropdownItem(
-                                text = level.title,
-                                summary = level.description,
-                                selected = level == config.level,
-                                onClick = { if (level != config.level) onChange { it.copy(level = level) } },
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 58.dp, bottom = 34.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Image(
+                        painterResource(R.drawable.ic_fingerprint),
+                        contentDescription = null,
+                        modifier = Modifier.size(78.dp).clip(RoundedCornerShape(22.dp)),
+                    )
+                    Text(
+                        stringResource(R.string.app_name),
+                        modifier = Modifier.padding(top = 16.dp).semantics { heading() }
+                            .then(settingsTitleTint(backdrop, dark)),
+                        fontSize = 32.sp,
+                        lineHeight = 40.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (dark) Color(0xFFC2E5FF) else Color(0xFF172554),
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        modifier = Modifier.padding(top = 4.dp),
+                        style = MiuixTheme.textStyles.body2,
+                        color = scheme.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
+                    SwitchPreference(
+                        config.enabled, { value -> onChange { it.copy(enabled = value) } },
+                        title = "总开关",
+                        enabled = enabled,
+                    )
+                    SwitchPreference(
+                        safeMode, onSafeMode,
+                        title = "安全模式",
+                        summary = "暂停本模块的指纹替换和动效。系统界面连续崩溃 3 次后自动开启。",
+                        enabled = enabled,
+                    )
+                }
+                Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
+                    OverlayDropdownPreference(
+                        title = "配置复杂度",
+                        entry = DropdownEntry(
+                            items = ConfigurationLevel.entries.map { level ->
+                                DropdownItem(
+                                    text = level.title,
+                                    summary = level.description,
+                                    selected = level == config.level,
+                                    onClick = { if (level != config.level) onChange { it.copy(level = level) } },
+                                )
+                            },
+                        ),
+                        enabled = enabled,
+                    )
+                }
+                if (!connected) {
+                    Text("连接 LSPosed 后可以切换", style = MiuixTheme.textStyles.body2, color = scheme.onSurface)
+                }
+                Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
+                    ArrowPreference(
+                        title = "作者",
+                        startAction = {
+                            Image(
+                                painterResource(R.drawable.ic_author_avatar),
+                                contentDescription = null,
+                                modifier = Modifier.size(40.dp).clip(CircleShape),
                             )
                         },
-                    ),
-                    enabled = enabled,
-                )
-            }
-            if (!connected) {
-                Text("连接 LSPosed 后可以切换", style = MiuixTheme.textStyles.body2, color = scheme.onSurface)
-            }
-            Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
-                ArrowPreference(
-                    title = "作者",
-                    startAction = {
-                        Image(
-                            painterResource(R.drawable.ic_author_avatar),
-                            contentDescription = null,
-                            modifier = Modifier.size(40.dp).clip(CircleShape),
-                        )
-                    },
-                    endActions = { SettingsRowValue("OneRingR") },
-                    onClick = { openLink(AUTHOR_URL) },
-                    enabled = active,
-                )
-                ArrowPreference(
-                    title = "项目链接",
-                    endActions = { SettingsRowValue("GitHub") },
-                    onClick = { openLink(PROJECT_URL) },
-                    enabled = active,
-                )
-            }
-            Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
-                val current = release
-                val status = when (current) {
-                    ReleaseCheck.Checking -> "正在检查"
-                    ReleaseCheck.UpToDate -> "已是最新版本"
-                    ReleaseCheck.Unavailable -> "检查失败，点按重试"
-                    is ReleaseCheck.Available -> "有更新 v${current.version}"
+                        endActions = { SettingsRowValue("OneRingR") },
+                        onClick = { openLink(AUTHOR_URL) },
+                    )
+                    ArrowPreference(
+                        title = "项目链接",
+                        endActions = { SettingsRowValue("GitHub") },
+                        onClick = { openLink(PROJECT_URL) },
+                    )
                 }
-                ArrowPreference(
-                    title = "检查更新",
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    endActions = { SettingsRowValue(status, highlighted = current is ReleaseCheck.Available) },
-                    onClick = when (current) {
-                        ReleaseCheck.Checking -> null
-                        is ReleaseCheck.Available -> { { openLink(LATEST_RELEASE_URL) } }
-                        else -> { { updateRequest++ } }
-                    },
-                    enabled = active,
-                )
-            }
-            Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
-                ArrowPreference(
-                    title = "开源许可",
-                    endActions = { SettingsRowValue("GPL-3.0-only") },
-                    onClick = { showLicenses = true },
-                    enabled = active,
-                )
+                Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
+                    val current = release
+                    val status = when (current) {
+                        ReleaseCheck.Checking -> "正在检查"
+                        ReleaseCheck.UpToDate -> "已是最新版本"
+                        ReleaseCheck.Unavailable -> "检查失败，点按重试"
+                        is ReleaseCheck.Available -> "有更新 v${current.version}"
+                    }
+                    ArrowPreference(
+                        title = "检查更新",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        endActions = { SettingsRowValue(status, highlighted = current is ReleaseCheck.Available) },
+                        onClick = when (current) {
+                            ReleaseCheck.Checking -> null
+                            is ReleaseCheck.Available -> { { openLink(LATEST_RELEASE_URL) } }
+                            else -> { { updateRequest++ } }
+                        },
+                    )
+                }
+                Card(Modifier.fillMaxWidth(), colors = colors, insideMargin = PaddingValues(0.dp)) {
+                    ArrowPreference(
+                        title = "开源许可",
+                        endActions = { SettingsRowValue("GPL-3.0-only") },
+                        onClick = { showLicenses = true },
+                    )
+                }
             }
         }
     }

@@ -39,7 +39,7 @@ internal fun FingerprintLicenses(
         SmallTopAppBar(
             title = "开源许可",
             navigationIcon = {
-                IconButton(onClick = onBack, enabled = active) {
+                IconButton(onClick = onBack) {
                     Icon(rememberSymbolPainter(MiuixIcons.Symbol.Back), contentDescription = "返回")
                 }
             },
@@ -54,7 +54,6 @@ internal fun FingerprintLicenses(
                     title = "澎湃指纹",
                     summary = "GPL-3.0-only",
                     onClick = { onOpenLink("$PROJECT_URL/blob/main/LICENSE") },
-                    enabled = active,
                 )
             }
             Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -62,7 +61,6 @@ internal fun FingerprintLicenses(
                     title = "Apache License 2.0",
                     summary = "Miuix、libxposed、AndroidX、Kotlin 及协程库",
                     onClick = { onOpenLink("https://www.apache.org/licenses/LICENSE-2.0") },
-                    enabled = active,
                 )
             }
         }
