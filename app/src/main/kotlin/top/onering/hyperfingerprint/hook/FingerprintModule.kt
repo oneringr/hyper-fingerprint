@@ -163,33 +163,53 @@ class FingerprintModule : XposedModule() {
             log(Log.WARN, TAG, "App prompt animation entry is unavailable", failure)
             null
         }
+        val appWindows = try {
+            AppWindows.attach(this, classLoader.loadClass(prefix + "MiuiGxzwManager"), rendererHooks) { icon ->
+                // A window may close without delivering ACTION_UP to the touch view.
+                touchEffects?.post(icon) { owner, view ->
+                    if (!rendererActive) return@post
+                    touchEffects.clearPress(view)
+                    touchEffects.restoreIcon(owner, view, visiblePrompt = false)
+                    endPress(view)
+                    if (present?.target == Scene.APP) endPresentation(view)
+                }
+            }
+        } catch (failure: ReflectiveOperationException) {
+            log(Log.WARN, TAG, "Dialog-free fingerprint windows are unavailable", failure)
+            null
+        }
+
+        fun appSession(view: Any?, dialog: Any? = previewOwner?.currentDialog()): Any? =
+            dialog ?: appWindows?.currentFor(view)
 
         fun refreshTouch(icon: Any) {
             touchEffects?.post(icon) { _, view -> if (rendererActive) view.invalidate() }
         }
 
-        fun visualTouch(icon: Any, down: Boolean, eventDialog: Any?) {
+        fun visualTouch(icon: Any, down: Boolean, eventSession: Any?) {
             val effects = touchEffects ?: return
             effects.post(icon) { owner, view ->
                 val current = snapshot
                 if (!rendererActive || !current.config.managesPress) return@post
                 val appWindow = !keyguard.getBoolean(owner) && !dozing.getBoolean(owner)
                 val dialog = if (appWindow) previewOwner?.currentDialog() else null
-                if (dialog !== eventDialog || (appWindow && dialog == null)) return@post
-                val caller = dialog?.let { previewOwner?.callingPackage(it) }
+                val session = if (appWindow) appSession(owner, dialog) ?: return@post else null
+                if (session !== eventSession) return@post
                 if (down) {
-                    if (!view.canDrawArtwork() || effects.isPressed(view, dialog)) return@post
-                    effects.startPress(view, dialog)
-                    if (caller != null && ValueAnimator.areAnimatorsEnabled()) {
-                        val preview = current.preview.takeIf { caller == MODULE_PACKAGE }
-                        if (pressLayer(current, Scene.APP, preview, caller).mode == PressMode.SYSTEM) {
+                    if (!view.canDrawArtwork() || effects.isPressed(view, session)) return@post
+                    effects.startPress(view, session)
+                    if (appWindow && ValueAnimator.areAnimatorsEnabled()) {
+                        val preview = current.preview?.takeIf {
+                            dialog != null && previewOwner?.callingPackage(dialog) == MODULE_PACKAGE
+                        }
+                        if (pressLayer(current, Scene.APP, preview).mode == PressMode.SYSTEM) {
                             effects.startNative(owner, view)
                         }
                     }
-                } else if (effects.isPressed(view, dialog)) {
+                } else if (effects.isPressed(view, session)) {
                     effects.clearPress(view)
                     endPress(view)
-                    effects.restoreIcon(owner, view, view.canDrawArtwork() && caller != null)
+                    effects.restoreIcon(owner, view, appWindow && view.canDrawArtwork())
                 }
                 view.invalidate()
             }
@@ -205,10 +225,10 @@ class FingerprintModule : XposedModule() {
                             action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL)
                         ) return@intercept chain.proceed()
                         val icon = chain.thisObject
-                        val eventDialog = if (!keyguard.getBoolean(icon) && !iconDozing.getBoolean(icon)) {
-                            previewOwner?.currentDialog()
+                        val eventSession = if (!keyguard.getBoolean(icon) && !iconDozing.getBoolean(icon)) {
+                            appSession(icon) ?: return@intercept chain.proceed()
                         } else null
-                        chain.proceed().also { visualTouch(icon, action == MotionEvent.ACTION_DOWN, eventDialog) }
+                        chain.proceed().also { visualTouch(icon, action == MotionEvent.ACTION_DOWN, eventSession) }
                     }
                 }
             } catch (failure: ReflectiveOperationException) {
@@ -241,7 +261,7 @@ class FingerprintModule : XposedModule() {
             val pressed = container.isInstance(owner) && if (keyguard.getBoolean(owner) || dozing.getBoolean(owner)) {
                 collecting.getBoolean(owner) || touchEffects?.isPressed(view) == true
             } else {
-                previewOwner?.currentDialog()?.let { touchEffects?.isPressed(view, it) } == true
+                appSession(owner)?.let { touchEffects?.isPressed(view, it) } == true
             }
             if (!pressed) {
                 touchEffects?.clearPress(view)
@@ -275,9 +295,10 @@ class FingerprintModule : XposedModule() {
             val nativeAnimation = animating.getBoolean(view)
             val isDozing = dozing.getBoolean(owner)
             val keyguardAuth = keyguard.getBoolean(owner)
-            val dialog = if (isDozing || keyguardAuth) null else previewOwner?.currentDialog()
-            val callingPackage = dialog?.let { previewOwner?.callingPackage(it) }
-            val keepAod = !isDozing && callingPackage == null && retainAodAcrossWake(view)
+            val appWindow = !isDozing && !keyguardAuth
+            val dialog = if (appWindow) previewOwner?.currentDialog() else null
+            val sessionId = if (appWindow) appSession(owner, dialog) else null
+            val keepAod = !isDozing && sessionId == null && retainAodAcrossWake(view)
             if (keepAod && !keepingAodAcrossWake) log(Log.INFO, TAG, "Kept AOD artwork across fingerprint wake")
             keepingAodAcrossWake = keepAod
             val target = when {
@@ -285,8 +306,14 @@ class FingerprintModule : XposedModule() {
                 keyguardAuth -> Scene.LOCKSCREEN
                 else -> Scene.APP
             }
+            if (target == Scene.APP && sessionId == null) {
+                touchEffects?.clearPress(view)
+                endPresentation(view)
+                endPress(view)
+                return@intercept chain.proceed()
+            }
             val pressed = if (target == Scene.APP) {
-                dialog != null && touchEffects?.isPressed(view, dialog) == true
+                touchEffects?.isPressed(view, sessionId) == true
             } else {
                 collecting.getBoolean(owner) || touchEffects?.isPressed(view) == true
             }
@@ -296,14 +323,13 @@ class FingerprintModule : XposedModule() {
                 endPress(view)
                 return@intercept chain.proceed()
             }
-            val isEditor = callingPackage == MODULE_PACKAGE
+            val isEditor = dialog != null && previewOwner?.callingPackage(dialog) == MODULE_PACKAGE
             if (isEditor && editorView?.get() !== view) editorView = WeakReference(view)
             val preview = current.preview?.takeIf { isEditor }
-            val rendered = if (preview != null) preview.rendered
-                else current.icons[target].takeIf { target != Scene.APP || callingPackage != null }
-            val layer = pressLayer(current, target, preview, callingPackage)
+            val rendered = if (preview != null) preview.rendered else current.icons[target]
+            val layer = pressLayer(current, target, preview)
             val effect = layer.rendered.takeIf { pressed }
-            val idleAppPrompt = current.config.managesPress && dialog != null && !pressed
+            val idleAppPrompt = current.config.managesPress && target == Scene.APP && !pressed
             if (idleAppPrompt) touchEffects?.restoreIcon(owner, view, visiblePrompt = true)
             val suppressNative = nativeAnimation && (layer.mode != PressMode.SYSTEM || idleAppPrompt)
             val scene = preview?.spec?.scene ?: target
@@ -319,7 +345,7 @@ class FingerprintModule : XposedModule() {
             val showSceneStock = preview != null && scene != Scene.APP && rendered == null
             val systemFrame = stockBitmap.takeIf { nativeAnimation && !suppressNative }
             val effectAboveIcon = layer.aboveIcon || !current.config.managesPress
-            val reorderSystem = systemFrame != null && !effectAboveIcon && (target != Scene.APP || callingPackage != null)
+            val reorderSystem = systemFrame != null && !effectAboveIcon
             if (rendered == null && effect == null && !suppressNative && !showSceneStock && !reorderSystem) {
                 return@intercept chain.proceed()
             }
@@ -472,11 +498,10 @@ class FingerprintModule : XposedModule() {
             .also { present = it }
     }
 
-    private fun pressLayer(state: Snapshot, target: Scene, preview: RenderedPreview?, caller: String?): PressLayer {
+    private fun pressLayer(state: Snapshot, target: Scene, preview: RenderedPreview?): PressLayer {
         if (!state.config.managesPress) return SYSTEM_PRESS
         if (preview?.press != null) return preview.press
         val scene = preview?.spec?.scene ?: target
-        if (scene == Scene.APP && caller == null) return SYSTEM_PRESS
         return state.press[scene] ?: SYSTEM_PRESS
     }
 
