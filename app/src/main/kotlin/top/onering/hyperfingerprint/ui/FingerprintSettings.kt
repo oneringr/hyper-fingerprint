@@ -243,6 +243,6 @@ private fun SettingsRowValue(value: String, highlighted: Boolean = false) {
 private val ConfigurationLevel.description: String
     get() = when (this) {
         ConfigurationLevel.SIMPLE -> "仅简单指纹配置"
-        ConfigurationLevel.STANDARD -> "更多指纹配置与简单指纹动画配置"
-        ConfigurationLevel.DETAILED -> "全部指纹与指纹动画配置"
+        ConfigurationLevel.STANDARD -> "更多指纹配置与简单指纹动效配置"
+        ConfigurationLevel.DETAILED -> "全部指纹与指纹动效配置"
     }

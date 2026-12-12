@@ -223,7 +223,7 @@ private data class PressDraft(val mode: PressMode, val media: Draft, val aboveIc
 private enum class Page(val title: String, val icon: VariableSymbol) {
     HOME("首页", MiuixIcons.Symbol.HomeScreen),
     FINGERPRINT("指纹", MiuixIcons.Symbol.FingerprintFacePassword),
-    ANIMATION("动画", MiuixIcons.Symbol.MotionPhoto),
+    ANIMATION("动效", MiuixIcons.Symbol.MotionPhoto),
     SETTINGS("设置", MiuixIcons.Symbol.AppSettings),
 }
 
