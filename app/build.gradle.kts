@@ -37,8 +37,8 @@ android {
         applicationId = "top.onering.hyperfingerprint"
         minSdk = 34
         targetSdk = 37
-        versionCode = 27
-        versionName = "2.1.6"
+        versionCode = 28
+        versionName = "2.1.7"
         buildConfigField("String", "BUILD_TIME", "\"${buildTime.get()}\"")
     }
 
